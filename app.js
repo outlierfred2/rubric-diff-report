@@ -302,6 +302,7 @@ ${reportStyles}
 const form = document.querySelector("#comparison");
 const original = document.querySelector("#original");
 const updated = document.querySelector("#updated");
+const downloadFilename = document.querySelector("#download-filename");
 const status = document.querySelector("#status");
 const results = document.querySelector("#results");
 const styles = document.createElement("style");
@@ -320,7 +321,8 @@ function updateControls() {
   results.hidden = true;
 }
 
-form.addEventListener("input", updateControls);
+original.addEventListener("input", updateControls);
+updated.addEventListener("input", updateControls);
 form.addEventListener("submit", event => {
   event.preventDefault();
   const hideUnmodified = results.querySelector('.report-option input')?.checked ?? false;
@@ -337,7 +339,8 @@ form.addEventListener("submit", event => {
   const url = URL.createObjectURL(file);
   const link = document.createElement("a");
   link.href = url;
-  link.download = "rubric-diff-report.html";
+  const filename = downloadFilename.value.trim() || downloadFilename.placeholder;
+  link.download = /\.html$/i.test(filename) ? filename : `${filename}.html`;
   document.body.append(link);
   link.click();
   link.remove();

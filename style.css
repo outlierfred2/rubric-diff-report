@@ -20,6 +20,11 @@ textarea::placeholder{color:#687a74}
 textarea:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .count{border-top:1px solid var(--border);color:var(--muted);font:.75rem ui-monospace,monospace}
 .actions{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin-top:18px}
+.download-controls{display:flex;align-items:stretch;gap:10px;max-width:100%}
+.download-controls button{flex-shrink:0}
+#download-filename{width:170px;min-width:0;border:1px solid var(--border);border-radius:8px;padding:0 12px;background:white;color:var(--ink);font:400 .86rem system-ui}
+#download-filename::placeholder{color:#687a74}
+#download-filename:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .hint{margin:0 auto 0 0;font-size:.82rem}
 button{cursor:pointer;border:1px solid var(--border);border-radius:8px;padding:11px 14px;background:white;color:var(--ink);font:650 .86rem system-ui}
 button span{margin-left:6px}
