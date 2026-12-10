@@ -72,11 +72,21 @@ test("heading formats and trailing blank lines do not make numbering changes mod
   ]) assert.deepEqual(statuses(renderReport(before, after)), ["unchanged"]);
 });
 
-test("name edits and fully added or removed rubrics are still reported", () => {
+test("name edits are still reported", () => {
   assert.deepEqual(statuses(renderReport(rubric(base), rubric([["ACCURACY", "Correct facts"], ...base.slice(1)]))),
     ["modified", "unchanged", "unchanged"]);
-  assert.deepEqual(statuses(renderReport("", rubric(base))), ["added", "added", "added"]);
-  assert.deepEqual(statuses(renderReport(rubric(base), "")), ["removed", "removed", "removed"]);
+});
+
+test("a single text rubric is readable with either side blank", () => {
+  const text = `Reference notes\n\n${rubric(base)}`;
+  const report = renderReport(text, "");
+  assert.equal(renderReport(" \n\t", text), report);
+  assert.match(report, />New rubric<\/h2>/);
+  assert.match(report, /Reference notes/);
+  assert.match(report, /1\. Accuracy/);
+  assert.match(report, /Correct facts/);
+  assert.doesNotMatch(report, /<table|data-status=|Hide unchanged/);
+  assert.match(renderReport("", "An unstructured rubric."), /An unstructured rubric\./);
 });
 
 const jsonRubric = (...criteria) => JSON.stringify({ criteria });
@@ -162,10 +172,28 @@ test("ignored criterion fields neither display nor count as changes", () => {
   assert.match(report, /Error category: Factual/);
 });
 
-test("empty, malformed, and unrelated JSON get appropriate feedback", () => {
-  assert.match(renderReport(jsonRubric(), ""), /No criteria to compare/);
-  assert.deepEqual(statuses(renderReport("", jsonRubric(jsonCriterion))), ["added"]);
-  assert.deepEqual(statuses(renderReport(jsonRubric(jsonCriterion), "")), ["removed"]);
+test("a single JSON rubric displays its fields in the standalone report", () => {
+  const raw = jsonRubric(jsonCriterion);
+  const report = renderReport("", raw, true);
+  assert.equal(renderReport(raw, " "), report);
+  const downloaded = standaloneReport(report);
+  assert.match(downloaded, />New rubric<\/h2>/);
+  assert.match(downloaded, /Check &lt;facts&gt; and evidence\./);
+  assert.match(downloaded, /<h4>Answer options<\/h4>/);
+  assert.match(downloaded, /Score: 0/);
+  assert.match(downloaded, /<h4>Error categories<\/h4>/);
+  assert.doesNotMatch(downloaded, /<table|<mark|data-status=("|')added|Hide unchanged/);
+});
+
+test("an explicit empty JSON rubric still counts as a populated comparison input", () => {
+  const raw = jsonRubric(jsonCriterion);
+  assert.match(renderReport(jsonRubric(), ""), /This rubric has no criteria/);
+  assert.deepEqual(statuses(renderReport(jsonRubric(), raw)), ["added"]);
+  assert.deepEqual(statuses(renderReport(raw, jsonRubric())), ["removed"]);
+});
+
+test("malformed and unrelated JSON get appropriate feedback", () => {
+  assert.match(renderReport('{"criteria": [', ""), /Invalid JSON/);
   assert.match(parseRubric('{"criteria": [').error, /Invalid JSON/);
   assert.match(parseRubric('{"components": []}').error, /"criteria" array/);
   assert.match(parseRubric(jsonRubric(null)).error, /Criterion 1/);
