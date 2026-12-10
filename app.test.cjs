@@ -185,6 +185,26 @@ test("a single JSON rubric displays its fields in the standalone report", () => 
   assert.doesNotMatch(downloaded, /<table|<mark|data-status=("|')added|Hide unchanged/);
 });
 
+test("both issue labels include their brackets and escape copied text", () => {
+  const json = jsonRubric({ ...jsonCriterion, title: "[Fail - Accuracy]",
+    answerOptions: [{ text: "[Non-Fail - Missing <detail>] and [Fail - Wrong & unsafe]" }] });
+  const report = standaloneReport(renderReport("", json));
+  assert.match(report, /<mark class="issue-fail">\[Fail - Accuracy\]<\/mark>/);
+  assert.match(report, /<mark class="issue-non-fail">\[Non-Fail - Missing &lt;detail&gt;\]<\/mark>/);
+  assert.match(report, /<mark class="issue-fail">\[Fail - Wrong &amp; unsafe\]<\/mark>/);
+  assert.match(report, /\.issue-fail\{background:/);
+  assert.match(report, /\.issue-non-fail\{background:/);
+});
+
+test("issue highlighting survives word changes and also applies to unchanged lines", () => {
+  const before = rubric([["Accuracy", "[Fail - Wrong date]\n[Non-Fail - Typo]"]]);
+  const after = rubric([["Accuracy", "[Fail - Wrong number]\n[Non-Fail - Typo]"]]);
+  const report = renderReport(before, after);
+  assert.match(report, /<mark class="issue-fail">\[Fail - Wrong <mark class="word-change">date<\/mark>\]<\/mark>/);
+  assert.match(report, /<mark class="issue-fail">\[Fail - Wrong <mark class="word-change">number<\/mark>\]<\/mark>/);
+  assert.equal([...report.matchAll(/<mark class="issue-non-fail">\[Non-Fail - Typo\]<\/mark>/g)].length, 2);
+});
+
 test("an explicit empty JSON rubric still counts as a populated comparison input", () => {
   const raw = jsonRubric(jsonCriterion);
   assert.match(renderReport(jsonRubric(), ""), /This rubric has no criteria/);

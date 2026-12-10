@@ -53,6 +53,34 @@ function compare(before, after) {
 const entities = { "&": "&amp;", "<": "&lt;", ">": "&gt;", "\r": "&#13;", "\0": "␀" };
 const escapeHTML = text => text.replace(/[&<>\r\0]/g, character => entities[character]);
 
+function renderRubricText(text, wordChanges = []) {
+  let cursor = 0;
+  let nextChange = 0;
+  const renderUntil = end => {
+    let html = "";
+    while (nextChange < wordChanges.length && wordChanges[nextChange][0] < end) {
+      const [start, stop] = wordChanges[nextChange];
+      const markStart = Math.max(start, cursor);
+      const markEnd = Math.min(stop, end);
+      html += escapeHTML(text.slice(cursor, markStart));
+      html += `<mark class="word-change">${escapeHTML(text.slice(markStart, markEnd))}</mark>`;
+      cursor = markEnd;
+      if (stop <= end) nextChange++;
+    }
+    html += escapeHTML(text.slice(cursor, end));
+    cursor = end;
+    return html;
+  };
+
+  let html = "";
+  for (const match of text.matchAll(/\[(Non-Fail|Fail)[ \t]*-[ \t]*[^\[\]\r\n]+\]/gi)) {
+    const kind = match[1].toLowerCase();
+    html += renderUntil(match.index);
+    html += `<mark class="issue-${kind}">${renderUntil(match.index + match[0].length)}</mark>`;
+  }
+  return html + renderUntil(text.length);
+}
+
 const explicitHeading = /^\s*(\d+)(?:\s*:\s*Component\s*[-–—]|\s*\.\s*Component\s*:)\s*(\S.*?)\s*$/i;
 const numberedHeading = /^\s*(\d+)\s*:\s*(\S.*?)\s*$/;
 const numberLine = /^\s*(\d+)\s*\.\s*$/;
@@ -249,25 +277,29 @@ function trimTrailingBlanks(block) {
 function highlightWords(before, after) {
   const tokens = text => text.match(/[\p{L}\p{N}\p{M}_]+|\s+|[^\p{L}\p{N}\p{M}_\s]/gu) ?? [];
   const { changes } = compare(tokens(before ?? ""), tokens(after ?? ""));
-  const original = [];
-  const updated = [];
-  for (const [kind, value] of changes) {
-    const escaped = escapeHTML(value);
-    const html = kind === "same" || !value.trim()
-      ? escaped : `<mark class="word-change">${escaped}</mark>`;
-    if (kind !== "added") original.push(html);
-    if (kind !== "removed") updated.push(html);
-  }
-  // Join adjacent changed tokens, including shared spaces between changed words.
-  return [original, updated].map(parts => parts.join("")
-    .replace(/<\/mark>(\s*)<mark class="word-change">/g, "$1"));
+  return [[before ?? "", "added"], [after ?? "", "removed"]].map(([text, skip]) => {
+    const ranges = [];
+    let offset = 0;
+    for (const [kind, value] of changes) {
+      if (kind === skip) continue;
+      const end = offset + value.length;
+      if (kind !== "same" && value.trim()) {
+        // Join adjacent changed tokens, including shared spaces between changed words.
+        const last = ranges.at(-1);
+        if (last && !text.slice(last[1], offset).trim()) last[1] = end;
+        else ranges.push([offset, end]);
+      }
+      offset = end;
+    }
+    return renderRubricText(text, ranges);
+  });
 }
 
 function renderRows(changes) {
   const rows = [];
   let removed = [];
   let added = [];
-  const cell = (value, kind, highlighted = escapeHTML(value ?? "")) => {
+  const cell = (value, kind, highlighted = renderRubricText(value ?? "")) => {
     if (value === undefined) return '<td class="gap"></td>';
     const label = { added: "+ Added", removed: "− Removed" }[kind];
     const marker = label ? `<span class="marker" aria-label="${label}">${label[0]}</span>` : "";
@@ -303,7 +335,7 @@ function renderTile(id, title, left, right, originalHeading, updatedHeading,
       ? "modified" : "unchanged";
   const columnHeading = (label, block, heading) => {
     const detail = block ? heading : "Component absent";
-    return `<th scope="col">${label}${detail ? `<small>${escapeHTML(detail)}</small>` : ""}</th>`;
+    return `<th scope="col">${label}${detail ? `<small>${renderRubricText(detail)}</small>` : ""}</th>`;
   };
   const rows = sections.map(({ label, changes }) => {
     const heading = label ? `<tr class="field-heading"><th colspan="2" scope="rowgroup">${label}</th></tr>` : "";
@@ -311,7 +343,7 @@ function renderTile(id, title, left, right, originalHeading, updatedHeading,
     return heading || body ? `<tbody>${heading}${body}</tbody>` : "";
   }).join("");
   const html = `<section class="tile" data-status="${kind}" aria-labelledby="${id}">
-<header class="tile-heading"><h3 id="${id}">${escapeHTML(title)}</h3><span class="badge ${kind}">${kind}</span></header>
+<header class="tile-heading"><h3 id="${id}">${renderRubricText(title)}</h3><span class="badge ${kind}">${kind}</span></header>
 <table aria-labelledby="${id}"><thead><tr>
 ${columnHeading("Original", left, originalHeading)}${columnHeading("Updated", right, updatedHeading)}
 </tr></thead>${rows}</table>
@@ -338,9 +370,9 @@ function singleRubric(original, updated) {
 }
 
 function renderNewRubric(rubric) {
-  const paragraph = content => `<p class="line">${escapeHTML(content.join("\n"))}</p>`;
+  const paragraph = content => `<p class="line">${renderRubricText(content.join("\n"))}</p>`;
   const tile = (id, title, body) => `<section class="tile rubric-card" aria-labelledby="${id}">
-<header class="tile-heading"><h3 id="${id}">${escapeHTML(title)}</h3></header>
+<header class="tile-heading"><h3 id="${id}">${renderRubricText(title)}</h3></header>
 ${body}
 </section>`;
   const preamble = trimTrailingBlanks(rubric.preamble);
@@ -348,7 +380,7 @@ ${body}
     const body = component.fields
       ? component.fields.filter(([, values]) => values.length).map(([label, values]) => {
         const content = label === "Answer options" || label === "Error categories"
-          ? `<ul>${values.map(value => `<li class="line">${escapeHTML(value)}</li>`).join("")}</ul>`
+          ? `<ul>${values.map(value => `<li class="line">${renderRubricText(value)}</li>`).join("")}</ul>`
           : paragraph(values);
         return `<div class="rubric-field"><h4>${label}</h4>${content}</div>`;
       }).join("")
@@ -417,6 +449,10 @@ const reportStyles = `
 .rubric-report .word-change{color:inherit;border-radius:2px}
 .rubric-report .removed .word-change{background:#f5c3c7}
 .rubric-report .added .word-change{background:#b2e7c6}
+.rubric-report :is(.issue-fail,.issue-non-fail){color:#322722;border-radius:3px;box-decoration-break:clone}
+.rubric-report .issue-fail{background:#f8cfd3}
+.rubric-report .issue-non-fail{background:#ffedaa}
+.rubric-report :is(.issue-fail,.issue-non-fail) .word-change{background:none;text-decoration:underline}
 .rubric-report .modified{background:#fff0cc;color:#634500}
 .rubric-report .unchanged{background:#e6eeea;color:#435751}
 .rubric-report .tile{overflow:hidden;margin:0 0 24px;background:white;border:1px solid #9bada4;border-radius:12px}
