@@ -117,8 +117,9 @@ function jsonComponent(criterion, index) {
         ].join("  ·  ")
       ].filter(Boolean).join("\n"))
       : criterion.answerOptions === undefined ? [] : ["None"]],
-    ["Settings", setting("Use all error categories", criterion.useAllErrorCategories)],
-    ["Source metadata", setting("ID", criterion.id)]
+    ["Error categories", Array.isArray(criterion.errorCategories) && criterion.errorCategories.length
+      ? criterion.errorCategories.map(displayValue)
+      : criterion.errorCategories === undefined ? [] : ["None"]]
   ];
   const id = typeof criterion.id === "string" && criterion.id.trim() ? criterion.id : undefined;
   return {

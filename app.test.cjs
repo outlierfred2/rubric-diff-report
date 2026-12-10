@@ -109,7 +109,7 @@ test("raw and fenced JSON produce matching criteria and readable, escaped report
   for (const field of [
     "Check &lt;facts&gt; and evidence.", "Answer options", "Score: 0",
     "Justification required: No", "Error category: None", "Error category: Factual",
-    "Use all error categories: No", "ID: accuracy"
+    "Error categories", "Factual"
   ]) assert.ok(report.includes(field), field);
   assert.match(standaloneReport(report), /<input type="checkbox" checked> Hide unchanged/);
 });
@@ -136,21 +136,29 @@ test("duplicate JSON IDs fall back to names and text remains compatible", () => 
     jsonRubric(jsonCriterion))), ["modified"]);
 });
 
-test("ignored criterion settings neither display nor count as changes", () => {
+test("criterion-level error category changes appear in their own section", () => {
+  const after = { ...jsonCriterion, errorCategories: ["Factual", "Reasoning"] };
+  const report = renderReport(jsonRubric(jsonCriterion), jsonRubric(after));
+  assert.deepEqual(statuses(report), ["modified"]);
+  assert.match(report, /Error categories<\/th><\/tr>[\s\S]*<mark class="word-change">Reasoning<\/mark>/);
+});
+
+test("ignored criterion fields neither display nor count as changes", () => {
   const after = {
     ...jsonCriterion,
     useAllSteps: true,
     steps: ["Ignored step"],
     repeatForRubricContext: "Ignored context",
-    errorCategories: ["Ignored category list"],
+    useAllErrorCategories: true,
     required: true,
     defaultScore: 15,
+    id: "ignored-id",
     fromBankId: "ignored-bank",
     index: 5
   };
   const report = renderReport(jsonRubric(jsonCriterion), jsonRubric(after));
   assert.deepEqual(statuses(report), ["unchanged"]);
-  assert.doesNotMatch(report, /Ignored |ignored-bank|Default score|Bank ID|Use all steps|Index:/);
+  assert.doesNotMatch(report, /Ignored |ignored-bank|ignored-id|Default score|Bank ID|Use all steps|Index:|Settings|Use all error categories|Source metadata|ID: accuracy/);
   assert.match(report, /Error category: Factual/);
 });
 
