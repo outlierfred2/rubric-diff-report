@@ -78,3 +78,88 @@ test("name edits and fully added or removed rubrics are still reported", () => {
   assert.deepEqual(statuses(renderReport("", rubric(base))), ["added", "added", "added"]);
   assert.deepEqual(statuses(renderReport(rubric(base), "")), ["removed", "removed", "removed"]);
 });
+
+const jsonRubric = (...criteria) => JSON.stringify({ criteria });
+const jsonCriterion = {
+  id: "accuracy",
+  title: "Accuracy",
+  questionText: "Is the response correct?",
+  questionDescription: "Check <facts> and evidence.",
+  answerOptions: [
+    { text: "Correct", score: 0, requiresJustification: false, errorCategory: null },
+    { text: "Incorrect", score: -1, requiresJustification: true, errorCategory: "Factual" }
+  ],
+  useAllSteps: false,
+  steps: [],
+  repeatForRubricContext: null,
+  errorCategories: ["Factual"],
+  useAllErrorCategories: false,
+  required: false,
+  defaultScore: null,
+  fromBankId: null,
+  index: 0
+};
+
+test("raw and fenced JSON produce matching criteria and readable, escaped report fields", () => {
+  const raw = jsonRubric(jsonCriterion);
+  const fenced = ["\x60\x60\x60json", JSON.stringify({ criteria: [jsonCriterion] }, null, 2), "\x60\x60\x60"].join("\r\n");
+  assert.equal(parseRubric(raw).format, "json");
+  const report = renderReport(raw, fenced, true);
+  assert.deepEqual(statuses(report), ["unchanged"]);
+  for (const field of [
+    "Check &lt;facts&gt; and evidence.", "Answer options", "Score: 0",
+    "Justification required: No", "Error category: None", "Error category: Factual",
+    "Use all error categories: No", "ID: accuracy"
+  ]) assert.ok(report.includes(field), field);
+  assert.match(standaloneReport(report), /<input type="checkbox" checked> Hide unchanged/);
+});
+
+test("JSON matches unique IDs across title edits and keeps field changes aligned", () => {
+  const before = jsonRubric(jsonCriterion);
+  const after = jsonRubric({ ...jsonCriterion, title: "Factual accuracy", answerOptions: [
+    { ...jsonCriterion.answerOptions[0], score: 2 },
+    jsonCriterion.answerOptions[1]
+  ] });
+  const report = renderReport(before, after);
+  assert.deepEqual(statuses(report), ["modified"]);
+  assert.match(report, /Score: <mark class="word-change">0<\/mark>/);
+  assert.match(report, /Score: <mark class="word-change">2<\/mark>/);
+  assert.match(report, /<strong>1<\/strong> modified/);
+});
+
+test("duplicate JSON IDs fall back to names and text remains compatible", () => {
+  const second = { ...jsonCriterion, title: "Style" };
+  const before = jsonRubric(jsonCriterion, second);
+  const after = jsonRubric(second, jsonCriterion);
+  assert.deepEqual(statuses(renderReport(before, after)), ["unchanged", "unchanged"]);
+  assert.deepEqual(statuses(renderReport(rubric([["Accuracy", "Old content"]]),
+    jsonRubric(jsonCriterion))), ["modified"]);
+});
+
+test("ignored criterion settings neither display nor count as changes", () => {
+  const after = {
+    ...jsonCriterion,
+    useAllSteps: true,
+    steps: ["Ignored step"],
+    repeatForRubricContext: "Ignored context",
+    errorCategories: ["Ignored category list"],
+    required: true,
+    defaultScore: 15,
+    fromBankId: "ignored-bank",
+    index: 5
+  };
+  const report = renderReport(jsonRubric(jsonCriterion), jsonRubric(after));
+  assert.deepEqual(statuses(report), ["unchanged"]);
+  assert.doesNotMatch(report, /Ignored |ignored-bank|Default score|Bank ID|Use all steps|Index:/);
+  assert.match(report, /Error category: Factual/);
+});
+
+test("empty, malformed, and unrelated JSON get appropriate feedback", () => {
+  assert.match(renderReport(jsonRubric(), ""), /No criteria to compare/);
+  assert.deepEqual(statuses(renderReport("", jsonRubric(jsonCriterion))), ["added"]);
+  assert.deepEqual(statuses(renderReport(jsonRubric(jsonCriterion), "")), ["removed"]);
+  assert.match(parseRubric('{"criteria": [').error, /Invalid JSON/);
+  assert.match(parseRubric('{"components": []}').error, /"criteria" array/);
+  assert.match(parseRubric(jsonRubric(null)).error, /Criterion 1/);
+  assert.match(parseRubric(jsonRubric({ answerOptions: [null] })).error, /Criterion 1/);
+});

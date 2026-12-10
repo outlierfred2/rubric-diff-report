@@ -12,16 +12,16 @@
 <header><div class="bar"><span class="logo" aria-hidden="true">±</span><strong>Rubric Diff Report</strong><span class="private">● &nbsp; Local comparison</span></div></header>
 <main>
 <div class="intro">
-<p class="eyebrow">RUBRIC COMPARISON</p>
-<h1>Compare rubrics.</h1>
+<h1>Compare rubrics</h1>
+<p>Paste each version as rubric text or JSON. Leave one side blank to see a full addition or removal.</p>
 </div>
 <form id="comparison">
 <div class="editors">
-<div class="editor"><label for="original"><span class="tag">01</span> Original rubric</label><textarea id="original" placeholder="Paste your original rubric here…" spellcheck="false"></textarea><div class="count" id="original-count">0 lines</div></div>
-<div class="editor"><label for="updated"><span class="tag">02</span> Updated rubric</label><textarea id="updated" placeholder="Paste your updated rubric here…" spellcheck="false"></textarea><div class="count" id="updated-count">0 lines</div></div>
+<div class="editor"><label for="original">Original rubric</label><textarea id="original" aria-describedby="original-count" placeholder="Paste the original rubric…" spellcheck="false"></textarea><div class="count" id="original-count" role="status">Ready for text or JSON</div></div>
+<div class="editor"><label for="updated">Updated rubric</label><textarea id="updated" aria-describedby="updated-count" placeholder="Paste the updated rubric…" spellcheck="false"></textarea><div class="count" id="updated-count" role="status">Ready for text or JSON</div></div>
 </div>
 <div class="actions">
-<button type="submit" name="view" class="primary" disabled>View component changes <span aria-hidden="true">↗</span></button>
+<button type="submit" name="view" class="primary" disabled>Compare rubrics</button>
 <div class="download-controls">
 <input type="text" id="download-filename" aria-label="HTML filename" placeholder="Rubric-Diff-Report" spellcheck="false">
 <button type="submit" name="download" disabled>Download HTML <span aria-hidden="true">↓</span></button>

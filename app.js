@@ -59,6 +59,75 @@ const numberLine = /^\s*(\d+)\s*\.\s*$/;
 const componentLine = /^\s*Component\s*:\s*(\S.*?)\s*$/i;
 
 function parseRubric(text) {
+  const source = text.trim();
+  const fence = source.match(/^\x60{3}(json)?[ \t]*\r?\n([\s\S]*?)\r?\n\x60{3}$/i);
+  const candidate = (fence?.[2] ?? source).trim();
+  if (fence?.[1] || /^(?:\{\s*(?:"|'|criteria\s*:|}|$)|\[\s*(?:\{|\]|$))/.test(candidate)) {
+    return parseJSONRubric(candidate);
+  }
+  return { format: "text", ...parseTextRubric(text) };
+}
+
+function parseJSONRubric(text) {
+  let rubric;
+  try {
+    rubric = JSON.parse(text);
+  } catch {
+    return { error: "Invalid JSON. Check that the entire rubric was copied." };
+  }
+  if (!Array.isArray(rubric?.criteria)) {
+    return { error: 'Rubric JSON must contain a "criteria" array.' };
+  }
+  const isObject = value => value && typeof value === "object" && !Array.isArray(value);
+  for (const [index, criterion] of rubric.criteria.entries()) {
+    if (!isObject(criterion) || (criterion.answerOptions != null &&
+        (!Array.isArray(criterion.answerOptions) || !criterion.answerOptions.every(isObject)))) {
+      return { error: `Criterion ${index + 1} must be an object with an array of answer option objects, if provided.` };
+    }
+  }
+  return { format: "json", preamble: [], components: rubric.criteria.map(jsonComponent) };
+}
+
+function displayValue(value) {
+  if (value === null) return "None";
+  if (typeof value === "boolean") return value ? "Yes" : "No";
+  if (typeof value === "string") return value;
+  return JSON.stringify(value, (_, item) => item && typeof item === "object" && !Array.isArray(item)
+    ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
+}
+
+function setting(label, value) {
+  return value === undefined ? [] : [`${label}: ${displayValue(value)}`];
+}
+
+function jsonComponent(criterion, index) {
+  const number = String(index + 1);
+  const name = [criterion.title, criterion.questionText].find(value =>
+    typeof value === "string" && value.trim())?.trim() ?? "Untitled criterion";
+  const fields = [
+    ["Question", criterion.questionText === undefined ? [] : lines(displayValue(criterion.questionText))],
+    ["Description", criterion.questionDescription === undefined ? [] : lines(displayValue(criterion.questionDescription))],
+    ["Answer options", Array.isArray(criterion.answerOptions) && criterion.answerOptions.length
+      ? criterion.answerOptions.map(option => [
+        option.text === undefined ? "Untitled option" : displayValue(option.text),
+        [
+          ...setting("Score", option.score),
+          ...setting("Justification required", option.requiresJustification),
+          ...setting("Error category", option.errorCategory)
+        ].join("  ·  ")
+      ].filter(Boolean).join("\n"))
+      : criterion.answerOptions === undefined ? [] : ["None"]],
+    ["Settings", setting("Use all error categories", criterion.useAllErrorCategories)],
+    ["Source metadata", setting("ID", criterion.id)]
+  ];
+  const id = typeof criterion.id === "string" && criterion.id.trim() ? criterion.id : undefined;
+  return {
+    id, number, name, heading: `${number}. ${name}`, fields,
+    content: fields.flatMap(([label, values]) => values.length ? [label, ...values.flatMap(lines), ""] : [])
+  };
+}
+
+function parseTextRubric(text) {
   const input = lines(text);
   const readHeading = index => {
     const line = input[index];
@@ -94,19 +163,18 @@ function parseRubric(text) {
   return { preamble, components };
 }
 
-function groupByName(components) {
+function groupComponents(components, key) {
   const groups = new Map();
   for (const component of components) {
-    const name = component.name.toLowerCase();
-    if (!groups.has(name)) groups.set(name, []);
-    groups.get(name).push(component);
+    const value = key(component);
+    if (value === undefined) continue;
+    if (!groups.has(value)) groups.set(value, []);
+    groups.get(value).push(component);
   }
   return groups;
 }
 
 function pairComponents(before, after) {
-  const originals = groupByName(before);
-  const updates = groupByName(after);
   const byOriginal = new Map();
   const pairs = after.map(right => ({ right, removedBefore: [] }));
   const byUpdated = new Map(pairs.map(pair => [pair.right, pair]));
@@ -116,6 +184,16 @@ function pairComponents(before, after) {
     byOriginal.set(left, pair);
   };
 
+  const originalIds = groupComponents(before, component => component.id);
+  const updatedIds = groupComponents(after, component => component.id);
+  for (const [id, rightGroup] of updatedIds) {
+    const leftGroup = originalIds.get(id);
+    if (leftGroup?.length === 1 && rightGroup.length === 1) match(leftGroup[0], rightGroup[0]);
+  }
+
+  const nameKey = component => component.name.toLowerCase();
+  const originals = groupComponents(before.filter(left => !byOriginal.has(left)), nameKey);
+  const updates = groupComponents(after.filter(right => !byUpdated.get(right).left), nameKey);
   for (const [name, rightGroup] of updates) {
     const leftGroup = originals.get(name) ?? [];
     // Reserve identical components before considering numbers. An insertion can
@@ -214,57 +292,89 @@ function renderRows(changes) {
 }
 
 function renderTile(id, title, left, right, originalHeading, updatedHeading,
-  headingChanged = originalHeading !== updatedHeading) {
-  const { changes, coarse } = compare(trimTrailingBlanks(left ?? []), trimTrailingBlanks(right ?? []));
+  headingChanged = originalHeading !== updatedHeading, fields) {
+  const sections = (fields ?? [[null, left, right]]).map(([label, before, after]) => ({
+    label, ...compare(trimTrailingBlanks(before ?? []), trimTrailingBlanks(after ?? []))
+  }));
   const kind = !left ? "added" : !right ? "removed"
-    : headingChanged || changes.some(([type]) => type !== "same") ? "modified" : "unchanged";
+    : headingChanged || sections.some(({ changes }) => changes.some(([type]) => type !== "same"))
+      ? "modified" : "unchanged";
   const columnHeading = (label, block, heading) => {
     const detail = block ? heading : "Component absent";
     return `<th scope="col">${label}${detail ? `<small>${escapeHTML(detail)}</small>` : ""}</th>`;
   };
-  return `<section class="tile" data-status="${kind}" aria-labelledby="${id}">
+  const rows = sections.map(({ label, changes }) => {
+    const heading = label ? `<tr class="field-heading"><th colspan="2" scope="rowgroup">${label}</th></tr>` : "";
+    const body = renderRows(changes);
+    return heading || body ? `<tbody>${heading}${body}</tbody>` : "";
+  }).join("");
+  const html = `<section class="tile" data-status="${kind}" aria-labelledby="${id}">
 <header class="tile-heading"><h3 id="${id}">${escapeHTML(title)}</h3><span class="badge ${kind}">${kind}</span></header>
 <table aria-labelledby="${id}"><thead><tr>
 ${columnHeading("Original", left, originalHeading)}${columnHeading("Updated", right, updatedHeading)}
-</tr></thead><tbody>${renderRows(changes)}</tbody></table>
-${coarse ? "<p>This component is large, so its changes are shown as one replacement.</p>" : ""}
+</tr></thead>${rows}</table>
+${sections.some(section => section.coarse) ? "<p>Large sections are shown as a single replacement.</p>" : ""}
 </section>`;
+  return { kind, html };
+}
+
+function pairFields(left, right) {
+  if ((left && !left.fields) || (right && !right.fields)) return;
+  const before = new Map(left?.fields);
+  const after = new Map(right?.fields);
+  return [...new Set([...before.keys(), ...after.keys()])]
+    .filter(label => before.get(label)?.length || after.get(label)?.length)
+    .map(label => [label, before.get(label), after.get(label)]);
 }
 
 function renderReport(before, after, hideUnmodified = false) {
-  const original = parseRubric(before);
-  const updated = parseRubric(after);
+  const original = typeof before === "string" ? parseRubric(before) : before;
+  const updated = typeof after === "string" ? parseRubric(after) : after;
+  if (original.error || updated.error) {
+    return `<h2 id="report-title" tabindex="-1">Unable to compare rubrics</h2>
+${original.error ? `<p>Original rubric. ${escapeHTML(original.error)}</p>` : ""}
+${updated.error ? `<p>Updated rubric. ${escapeHTML(updated.error)}</p>` : ""}`;
+  }
   const components = pairComponents(original.components, updated.components);
+  const totals = { modified: 0, added: 0, removed: 0, unchanged: 0 };
   const tiles = components.map(({ left, right }, index) => {
     const component = right ?? left;
-    return renderTile(`component-${index + 1}`, `${component.number}. ${component.name}`,
-      left?.content, right?.content, left?.heading, right?.heading, left?.name !== right?.name);
+    const { kind, html } = renderTile(`component-${index + 1}`, `${component.number}. ${component.name}`,
+      left?.content, right?.content, left?.heading, right?.heading, left?.name !== right?.name,
+      pairFields(left, right));
+    totals[kind]++;
+    return html;
   }).join("");
   const preamble = [...original.preamble, ...updated.preamble].some(line => line.trim())
-    ? renderTile("outside-components", "Text outside components", original.preamble, updated.preamble)
+    ? renderTile("outside-components", "Text outside components", original.preamble, updated.preamble).html
     : "";
-  return `<p class="report-credit">Reported generated at <a href="https://outlierfred2.github.io/rubric-diff-report/">outlierfred2@github.io/rubric-diff-report</a></p>
-<h2 id="report-title" tabindex="-1">Component comparison</h2>
-<p class="legend"><span class="removed">− Removed</span> <span class="added">+ Added</span></p>
-${components.length ? `<label class="report-option"><input type="checkbox"${hideUnmodified ? " checked" : ""}> Hide unmodified components</label>` : ""}
-${components.length ? tiles : '<p>No numbered component headings found. Start each section with a number such as <code>1.</code> on one line and <code>Component: Accuracy</code> on the next.</p>'}
+  const summary = Object.entries(totals).map(([kind, count]) =>
+    `<li class="badge ${kind}"><strong>${count}</strong> ${kind}</li>`).join("");
+  return `<h2 id="report-title" tabindex="-1">Component comparison</h2>
+${components.length ? `<div class="report-toolbar"><ul class="report-summary" aria-label="Component totals">${summary}</ul>
+<label class="report-option"><input type="checkbox"${hideUnmodified ? " checked" : ""}> Hide unchanged</label></div>` : ""}
+${components.length ? tiles : original.format === "json" || updated.format === "json"
+    ? "<p>No criteria to compare.</p>"
+    : '<p>No numbered component headings found. Start each section with a number such as <code>1.</code> on one line and <code>Component: Accuracy</code> on the next.</p>'}
 ${components.length ? '<p class="no-component-changes">No modified, added, or removed components.</p>' : ""}
-${preamble}`;
+${preamble}
+<p class="report-credit">Generated by <a href="https://outlierfred2.github.io/rubric-diff-report/">Rubric Diff Report</a></p>`;
 }
 
 const reportStyles = `
 .rubric-report{color:#162724;font:1rem/1.5 system-ui,sans-serif}
 .rubric-report .report-credit{margin:0 0 12px;color:#526460;font-size:.85rem}
 .rubric-report .report-credit a{color:#076348}
-.rubric-report .report-option{display:flex;align-items:center;gap:8px;width:fit-content;margin:0 0 16px;padding:0;border:0;font-size:.88rem;font-weight:650;cursor:pointer}
+.rubric-report .report-toolbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin:14px 0 22px}
+.rubric-report .report-option{display:flex;align-items:center;gap:8px;width:fit-content;margin:0;padding:0;border:0;font-size:.88rem;font-weight:650;cursor:pointer}
 .rubric-report .report-option input{accent-color:#076348}
-.rubric-report:has(> .report-option input:checked) .tile[data-status="unchanged"]:not([aria-labelledby="outside-components"]),
+.rubric-report:has(.report-option input:checked) .tile[data-status="unchanged"]:not([aria-labelledby="outside-components"]),
 .rubric-report .no-component-changes{display:none}
-.rubric-report:has(> .report-option input:checked):not(:has(.tile[data-status]:not([data-status="unchanged"]):not([aria-labelledby="outside-components"]))) .no-component-changes{display:block}
+.rubric-report:has(.report-option input:checked):not(:has(.tile[data-status]:not([data-status="unchanged"]):not([aria-labelledby="outside-components"]))) .no-component-changes{display:block}
 .rubric-report h2{margin:0;font-size:1.65rem}
-.rubric-report .legend{display:flex;gap:8px;margin:8px 0 20px}
-.rubric-report .badge,.rubric-report .legend span{padding:4px 9px;border-radius:6px;font-size:.8rem;font-weight:700}
-.rubric-report .badge{text-transform:capitalize}
+.rubric-report .report-summary{display:flex;flex-wrap:wrap;gap:6px;margin:0;padding:0;list-style:none}
+.rubric-report .badge{padding:4px 9px;border-radius:6px;font-size:.8rem;font-weight:650;text-transform:capitalize}
+.rubric-report .badge strong{margin-inline-end:2px;font-variant-numeric:tabular-nums}
 .rubric-report .added{background:#dcf5e6;color:#145235}
 .rubric-report .removed{background:#fce5e5;color:#842b31}
 .rubric-report .word-change{color:inherit;border-radius:2px}
@@ -276,8 +386,9 @@ const reportStyles = `
 .rubric-report .tile-heading{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:14px 16px;background:#1d4035;color:white}
 .rubric-report h3{margin:0;font-size:1.25rem;overflow-wrap:anywhere}
 .rubric-report table{width:100%;border-collapse:collapse;table-layout:fixed}
-.rubric-report th,.rubric-report td{padding:6px 10px;text-align:left;vertical-align:top;overflow-wrap:anywhere}
+.rubric-report th,.rubric-report td{padding:8px 12px;text-align:left;vertical-align:top;overflow-wrap:anywhere}
 .rubric-report th{width:50%;background:#f4f7f5;font-size:.85rem;border-top:1px solid #cddbd4}
+.rubric-report .field-heading th{padding-block:5px;background:#eef3ef;color:#354e44;font-size:.78rem;font-weight:700}
 .rubric-report th small{display:block;color:#526460;font-size:.82rem;font-weight:400}
 .rubric-report td{border-top:1px solid #e0e8e3;font-size:.9rem}
 .rubric-report :is(th,td) + :is(th,td){border-left:1px solid #cddbd4}
@@ -309,13 +420,27 @@ const styles = document.createElement("style");
 styles.textContent = reportStyles;
 document.head.append(styles);
 
+function readInputs() {
+  return [original, updated].map(input => {
+    const rubric = parseRubric(input.value);
+    const feedback = document.querySelector(`#${input.id}-count`);
+    const lineCount = lines(input.value).length;
+    const criterionCount = rubric.components?.length;
+    feedback.textContent = rubric.error ?? (rubric.format === "json"
+      ? `JSON detected · ${criterionCount} ${criterionCount === 1 ? "criterion" : "criteria"}`
+      : lineCount ? `Text · ${lineCount} ${lineCount === 1 ? "line" : "lines"}`
+        : "Ready for text or JSON");
+    feedback.classList.toggle("input-error", Boolean(rubric.error));
+    if (rubric.error) input.setAttribute("aria-invalid", "true");
+    else input.removeAttribute("aria-invalid");
+    return rubric;
+  });
+}
+
 function updateControls() {
-  for (const input of [original, updated]) {
-    const count = lines(input.value).length;
-    document.querySelector(`#${input.id}-count`).textContent = `${count} ${count === 1 ? "line" : "lines"}`;
-  }
+  const valid = !readInputs().some(rubric => rubric.error);
   for (const button of form.querySelectorAll("button")) {
-    button.disabled = !original.value && !updated.value;
+    button.disabled = !valid || (!original.value.trim() && !updated.value.trim());
   }
   status.textContent = "";
   results.hidden = true;
@@ -325,8 +450,13 @@ original.addEventListener("input", updateControls);
 updated.addEventListener("input", updateControls);
 form.addEventListener("submit", event => {
   event.preventDefault();
+  const [before, after] = readInputs();
+  if (before.error || after.error) {
+    (before.error ? original : updated).focus();
+    return;
+  }
   const hideUnmodified = results.querySelector('.report-option input')?.checked ?? false;
-  const content = renderReport(original.value, updated.value, hideUnmodified);
+  const content = renderReport(before, after, hideUnmodified);
   if (event.submitter?.name !== "download") {
     results.innerHTML = content;
     results.hidden = false;
