@@ -24,30 +24,12 @@
 <div class="actions">
 <button type="submit" name="view" class="primary" disabled>Compare rubrics</button>
 <div class="download-controls">
-<input type="text" id="download-filename" aria-label="Report title and HTML filename" title="Used as the HTML filename and shared report title" placeholder="Rubric-Diff-Report" spellcheck="false">
+<input type="text" id="download-filename" aria-label="HTML filename" placeholder="Rubric-Diff-Report" spellcheck="false">
 <button type="submit" name="download" disabled>Download HTML <span aria-hidden="true">↓</span></button>
 </div>
-<button type="submit" name="share" disabled>Create shareable link <span aria-hidden="true">↗</span></button>
-<button type="submit" name="compact-share" title="Exclude unchanged criteria while keeping changed criteria expandable" disabled>Create compact link <span aria-hidden="true">↗</span></button>
-</div>
-<div id="share-output" hidden>
-<label for="share-url">Shareable report link</label>
-<div class="share-controls">
-<input id="share-url" type="text" readonly spellcheck="false">
-<button type="button" id="copy-share">Copy link</button>
-<a id="open-share" target="_blank" rel="noopener noreferrer">Open report</a>
-</div>
-<p>Anyone with this link can read the report. The report data is contained in the link itself.</p>
-<p id="compact-share-note" hidden>Compact link: unchanged criteria are excluded. Changed criteria and their expandable fields are included.</p>
-<p id="share-warning" hidden>Long link: some apps may truncate it. Test that it opens from your Google Doc before sharing, or use the HTML download instead.</p>
 </div>
 <p role="status" id="status"></p>
 </form>
-<section id="shared-heading" class="intro" hidden>
-<a href="./">← Compare another rubric</a>
-<h1 id="shared-title">Shared rubric report</h1>
-<p id="shared-status" role="status"></p>
-</section>
 <section id="results" class="rubric-report" aria-labelledby="report-title" hidden></section>
 </main>
 </body>

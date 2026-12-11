@@ -435,14 +435,7 @@ ${cards || (rubric.format === "json" ? "<p>This rubric has no criteria.</p>" : "
 ${reportCredit}`;
 }
 
-function componentTile(pair, index, collapseFields, fieldStates) {
-  const { left, right } = pair;
-  return renderTile(`component-${index + 1}`, componentTitle(right ?? left),
-    left?.content, right?.content, left?.heading, right?.heading, left?.name !== right?.name,
-    pairFields(left, right), collapseFields, fieldStates);
-}
-
-function renderReport(before, after, hideUnmodified = true, showMinimal = false, fieldStates, compact) {
+function renderReport(before, after, hideUnmodified = true, showMinimal = false, fieldStates) {
   const original = typeof before === "string" ? parseRubric(before) : before;
   const updated = typeof after === "string" ? parseRubric(after) : after;
   if (original.error || updated.error) {
@@ -453,10 +446,13 @@ ${updated.error ? `<p>Updated rubric. ${escapeHTML(updated.error)}</p>` : ""}`;
   const rubric = singleRubric(original, updated);
   if (rubric) return renderNewRubric(rubric);
 
-  const components = compact?.pairs ?? pairComponents(original.components, updated.components);
-  const totals = { modified: 0, added: 0, removed: 0, unchanged: compact?.unchanged ?? 0 };
-  const tiles = components.map((pair, index) => {
-    const { kind, html } = componentTile(pair, compact ? pair.index : index, hideUnmodified && showMinimal, fieldStates);
+  const components = pairComponents(original.components, updated.components);
+  const totals = { modified: 0, added: 0, removed: 0, unchanged: 0 };
+  const tiles = components.map(({ left, right }, index) => {
+    const component = right ?? left;
+    const { kind, html } = renderTile(`component-${index + 1}`, componentTitle(component),
+      left?.content, right?.content, left?.heading, right?.heading, left?.name !== right?.name,
+      pairFields(left, right), hideUnmodified && showMinimal, fieldStates);
     totals[kind]++;
     return html;
   }).join("");
@@ -465,21 +461,19 @@ ${updated.error ? `<p>Updated rubric. ${escapeHTML(updated.error)}</p>` : ""}`;
     : "";
   const summary = Object.entries(totals).map(([kind, count]) =>
     `<li class="badge ${kind}"><strong>${count}</strong> ${kind}</li>`).join("");
-  const hasComponents = components.length || totals.unchanged;
   return `<h2 id="report-title" tabindex="-1">Component comparison</h2>
-${compact ? '<p class="compact-note">Compact report: unchanged criteria are omitted. You can still expand fields within changed criteria.</p>' : ""}
-${hasComponents || preamble ? `<div class="report-toolbar">
-${hasComponents ? `<ul class="report-summary" aria-label="Component totals">${summary}</ul>` : ""}
+${components.length || preamble ? `<div class="report-toolbar">
+${components.length ? `<ul class="report-summary" aria-label="Component totals">${summary}</ul>` : ""}
 <div class="report-options">
-${compact ? '<input type="checkbox" name="hide-unchanged" checked hidden>' : `<label class="report-option"><input type="checkbox" name="hide-unchanged"${hideUnmodified ? " checked" : ""}> Hide unchanged rubrics</label>`}
+<label class="report-option"><input type="checkbox" name="hide-unchanged"${hideUnmodified ? " checked" : ""}> Hide unchanged rubrics</label>
 <label class="report-option minimal-option"><input type="checkbox" name="show-minimal"${showMinimal ? " checked" : ""}>
 <span class="collapse-label">Collapse to minimal changes</span>
 <span class="expand-label">Expand rubric fields</span></label>
 </div></div>` : ""}
-${hasComponents ? tiles : original.format === "json" || updated.format === "json"
+${components.length ? tiles : original.format === "json" || updated.format === "json"
     ? "<p>No criteria to compare.</p>"
     : '<p>No numbered component headings found. Start each section with a number such as <code>1.</code> on one line and <code>Component: Accuracy</code> on the next.</p>'}
-${hasComponents ? '<p class="no-component-changes">No modified, added, or removed components.</p>' : ""}
+${components.length ? '<p class="no-component-changes">No modified, added, or removed components.</p>' : ""}
 ${preamble}
 ${reportCredit}`;
 }
@@ -570,124 +564,6 @@ ${reportStyles}
 </body></html>`;
 }
 
-// The versioned URL fragment holds the parsed rubric data, not the raw source
-// JSON (which may contain metadata and other fields ignored by the report).
-const sharePrefix = "#share=";
-const maxShareBytes = 8 * 1024 * 1024;
-
-function reportTitle(filename) {
-  return filename.trim().replace(/\.html$/i, "").trim() || "Rubric-Diff-Report";
-}
-
-const sharedStrings = value => Array.isArray(value) && value.every(item => typeof item === "string");
-
-function validSharedComponent(component) {
-  return component &&
-      [component.number, component.name, component.heading].every(value => typeof value === "string") &&
-      (component.id === undefined || typeof component.id === "string") &&
-      sharedStrings(component.content) &&
-      (component.fields === undefined || (Array.isArray(component.fields) &&
-        component.fields.every(field => Array.isArray(field) && field.length === 2 &&
-          (field[0] === null || fieldLabels.includes(field[0])) && sharedStrings(field[1]))));
-}
-
-function validSharedRubric(rubric) {
-  return rubric && ["blank", "text", "json"].includes(rubric.format) &&
-    sharedStrings(rubric.preamble) && Array.isArray(rubric.components) &&
-    rubric.components.every(validSharedComponent);
-}
-
-function validCompactReport(payload) {
-  const compact = payload.compact;
-  return !singleRubric(payload.before, payload.after) &&
-    payload.before.components.length === 0 && payload.after.components.length === 0 &&
-    payload.hideUnmodified && compact &&
-    Number.isSafeInteger(compact.unchanged) && compact.unchanged >= 0 &&
-    Array.isArray(compact.pairs) && compact.pairs.every((pair, i) =>
-      pair && Number.isSafeInteger(pair.index) && pair.index >= 0 &&
-      pair.index < compact.pairs.length + compact.unchanged &&
-      (i === 0 || pair.index > compact.pairs[i - 1].index) &&
-      (pair.left == null || validSharedComponent(pair.left)) &&
-      (pair.right == null || validSharedComponent(pair.right)) &&
-      (pair.left != null || pair.right != null));
-}
-
-function validSharePayload(payload) {
-  return [1, 2].includes(payload?.version) && typeof payload.title === "string" && Boolean(payload.title.trim()) &&
-    validSharedRubric(payload.before) && validSharedRubric(payload.after) &&
-    (payload.before.format !== "blank" || payload.after.format !== "blank") &&
-    typeof payload.hideUnmodified === "boolean" && typeof payload.showMinimal === "boolean" &&
-    Array.isArray(payload.fieldStates) && payload.fieldStates.every(field =>
-      Array.isArray(field) && field.length === 2 && typeof field[0] === "string" &&
-      /^component-\d+-field-[0-3]$/.test(field[0]) && typeof field[1] === "boolean") &&
-    (payload.version === 1 ? payload.compact === undefined : validCompactReport(payload));
-}
-
-function compactSharePayload(payload) {
-  if (singleRubric(payload.before, payload.after)) return payload;
-  const pairs = [];
-  let unchanged = 0;
-  for (const [index, pair] of pairComponents(payload.before.components, payload.after.components).entries()) {
-    if (componentTile(pair, index).kind === "unchanged") unchanged++;
-    else pairs.push({ index, left: pair.left, right: pair.right });
-  }
-  // Keep the original pairing and tile IDs so duplicate criteria, numbering,
-  // and individual field settings don't change when opening the shared report.
-  const included = new Set(pairs.map(pair => `component-${pair.index + 1}`));
-  return {
-    ...payload, version: 2, hideUnmodified: true, showMinimal: payload.hideUnmodified && payload.showMinimal,
-    before: { ...payload.before, components: [] },
-    after: { ...payload.after, components: [] },
-    fieldStates: payload.fieldStates.filter(([id]) => included.has(id.replace(/-field-\d+$/, ""))),
-    compact: { unchanged, pairs }
-  };
-}
-
-async function encodeShare(payload) {
-  const bytes = new TextEncoder().encode(JSON.stringify(payload));
-  if (bytes.length > maxShareBytes) throw new Error("Report is too large for a shareable link.");
-  const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"));
-  const compressed = new Uint8Array(await new Response(stream).arrayBuffer());
-  // Work in chunks to avoid a call-stack overflow on large reports.
-  let binary = "";
-  for (let offset = 0; offset < compressed.length; offset += 8192) {
-    binary += String.fromCharCode(...compressed.subarray(offset, offset + 8192));
-  }
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-async function decodeShare(encoded) {
-  if (!/^[A-Za-z0-9_-]+$/.test(encoded) || encoded.length > Math.ceil(maxShareBytes * 1.5)) {
-    throw new Error("Invalid or oversized report link.");
-  }
-  const binary = atob(encoded.replace(/-/g, "+").replace(/_/g, "/"));
-  const bytes = Uint8Array.from(binary, character => character.charCodeAt(0));
-  const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip")).getReader();
-  const decoder = new TextDecoder("utf-8", { fatal: true });
-  let size = 0;
-  let json = "";
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.length;
-      if (size > maxShareBytes) throw new Error("Report is too large.");
-      json += decoder.decode(value, { stream: true });
-    }
-    json += decoder.decode();
-  } finally {
-    await reader.cancel();
-  }
-  const payload = JSON.parse(json);
-  if (!validSharePayload(payload)) throw new Error("Invalid or unsupported report link.");
-  return payload;
-}
-
-function renderSharedReport(payload) {
-  return renderReport(payload.before, payload.after, payload.hideUnmodified,
-    payload.showMinimal, new Map(payload.fieldStates), payload.compact);
-}
-
 const form = document.querySelector("#comparison");
 const original = document.querySelector("#original");
 const updated = document.querySelector("#updated");
@@ -695,15 +571,6 @@ const downloadFilename = document.querySelector("#download-filename");
 const status = document.querySelector("#status");
 const results = document.querySelector("#results");
 const viewButton = form.querySelector('[name="view"]');
-const shareOutput = document.querySelector("#share-output");
-const shareURL = document.querySelector("#share-url");
-const shareWarning = document.querySelector("#share-warning");
-const compactShareNote = document.querySelector("#compact-share-note");
-const openShare = document.querySelector("#open-share");
-const sharedHeading = document.querySelector("#shared-heading");
-const sharedTitle = document.querySelector("#shared-title");
-const sharedStatus = document.querySelector("#shared-status");
-const editorIntro = document.querySelector(".intro");
 const styles = document.createElement("style");
 styles.textContent = reportStyles;
 document.head.append(styles);
@@ -733,42 +600,14 @@ function updateControls() {
   for (const button of form.querySelectorAll("button")) {
     button.disabled = !valid;
   }
-  form.querySelector('[name="compact-share"]').disabled = !valid || Boolean(singleRubric(before, after));
   status.textContent = "";
   results.hidden = true;
-  clearShare();
-}
-
-let shareGeneration = 0;
-function clearShare() {
-  shareGeneration++;
-  if (!shareOutput.hidden || status.textContent === "Creating shareable link…") status.textContent = "";
-  shareOutput.hidden = true;
-  shareURL.value = "";
-  openShare.removeAttribute("href");
-}
-
-async function copyShare() {
-  const generation = shareGeneration;
-  try {
-    await navigator.clipboard.writeText(shareURL.value);
-    if (generation !== shareGeneration) return;
-    status.textContent = "Shareable link copied. Paste it into your Google Doc.";
-  } catch {
-    if (generation !== shareGeneration) return;
-    shareURL.focus();
-    shareURL.select();
-    status.textContent = "Shareable link ready. Copy the selected link with your keyboard.";
-  }
 }
 
 original.addEventListener("input", updateControls);
 updated.addEventListener("input", updateControls);
-downloadFilename.addEventListener("input", clearShare);
-document.querySelector("#copy-share").addEventListener("click", copyShare);
 results.addEventListener("change", syncRubricFields);
-results.addEventListener("change", clearShare);
-form.addEventListener("submit", async event => {
+form.addEventListener("submit", event => {
   event.preventDefault();
   const [before, after] = readInputs();
   if (before.error || after.error) {
@@ -776,38 +615,11 @@ form.addEventListener("submit", async event => {
     return;
   }
   if (before.format === "blank" && after.format === "blank") return;
-  const hideUnmodified = results.hidden ? true : results.querySelector('[name="hide-unchanged"]')?.checked ?? true;
-  const showMinimal = results.hidden ? false : results.querySelector('[name="show-minimal"]')?.checked ?? false;
+  const hideUnmodified = results.querySelector('[name="hide-unchanged"]')?.checked;
+  const showMinimal = results.querySelector('[name="show-minimal"]')?.checked;
   const fieldStates = results.hidden ? undefined : new Map(
     Array.from(results.querySelectorAll('[name="collapse-field"]'), field => [field.id, field.checked])
   );
-  if (["share", "compact-share"].includes(event.submitter?.name)) {
-    clearShare();
-    const generation = shareGeneration;
-    status.textContent = "Creating shareable link…";
-    try {
-      const payload = {
-        version: 1, title: reportTitle(downloadFilename.value || downloadFilename.placeholder),
-        before, after, hideUnmodified, showMinimal, fieldStates: Array.from(fieldStates ?? [])
-      };
-      const compact = event.submitter.name === "compact-share";
-      const encoded = await encodeShare(compact ? compactSharePayload(payload) : payload);
-      if (generation !== shareGeneration) return;
-      const url = new URL(window.location.href);
-      url.hash = sharePrefix + encoded;
-      shareURL.value = url.href;
-      openShare.href = url.href;
-      shareWarning.hidden = url.href.length <= 8000;
-      compactShareNote.hidden = !compact;
-      shareOutput.hidden = false;
-      await copyShare();
-    } catch {
-      if (generation === shareGeneration) {
-        status.textContent = "Unable to create a shareable link. Try a smaller report or download the HTML.";
-      }
-    }
-    return;
-  }
   const content = renderReport(before, after, hideUnmodified, showMinimal, fieldStates);
   if (event.submitter?.name !== "download") {
     results.innerHTML = content;
@@ -829,37 +641,4 @@ form.addEventListener("submit", async event => {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
   status.textContent = "HTML download requested.";
 });
-
-async function loadSharedReport() {
-  const shared = window.location.hash.startsWith(sharePrefix);
-  if (!shared) {
-    editorIntro.hidden = false;
-    form.hidden = false;
-    sharedHeading.hidden = true;
-    document.title = "Rubric Diff Report";
-    updateControls();
-    return;
-  }
-  editorIntro.hidden = true;
-  form.hidden = true;
-  results.hidden = true;
-  sharedHeading.hidden = false;
-  sharedTitle.textContent = "Shared rubric report";
-  sharedStatus.textContent = "Opening report…";
-  const hash = window.location.hash;
-  try {
-    const payload = await decodeShare(hash.slice(sharePrefix.length));
-    if (window.location.hash !== hash) return;
-    sharedTitle.textContent = payload.title;
-    document.title = `${payload.title} | Rubric Diff Report`;
-    results.innerHTML = renderSharedReport(payload);
-    results.hidden = false;
-    sharedStatus.textContent = "";
-  } catch {
-    if (window.location.hash !== hash) return;
-    sharedStatus.textContent = "This report link could not be opened. It may be incomplete, invalid, or unsupported by this browser.";
-  }
-}
-
-window.addEventListener("hashchange", loadSharedReport);
-loadSharedReport();
+updateControls();
