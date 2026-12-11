@@ -564,6 +564,83 @@ ${reportStyles}
 </body></html>`;
 }
 
+// The versioned URL fragment holds the parsed rubric data, not the raw source
+// JSON (which may contain metadata and other fields ignored by the report).
+const sharePrefix = "#share=";
+const maxShareBytes = 8 * 1024 * 1024;
+
+function reportTitle(filename) {
+  return filename.trim().replace(/\.html$/i, "").trim() || "Rubric-Diff-Report";
+}
+
+function validSharedRubric(rubric) {
+  const strings = value => Array.isArray(value) && value.every(item => typeof item === "string");
+  return rubric && ["blank", "text", "json"].includes(rubric.format) &&
+    strings(rubric.preamble) && Array.isArray(rubric.components) &&
+    rubric.components.every(component => component &&
+      [component.number, component.name, component.heading].every(value => typeof value === "string") &&
+      (component.id === undefined || typeof component.id === "string") &&
+      strings(component.content) &&
+      (component.fields === undefined || (Array.isArray(component.fields) &&
+        component.fields.every(field => Array.isArray(field) && field.length === 2 &&
+          (field[0] === null || fieldLabels.includes(field[0])) && strings(field[1])))));
+}
+
+function validSharePayload(payload) {
+  return payload?.version === 1 && typeof payload.title === "string" && Boolean(payload.title.trim()) &&
+    validSharedRubric(payload.before) && validSharedRubric(payload.after) &&
+    (payload.before.format !== "blank" || payload.after.format !== "blank") &&
+    typeof payload.hideUnmodified === "boolean" && typeof payload.showMinimal === "boolean" &&
+    Array.isArray(payload.fieldStates) && payload.fieldStates.every(field =>
+      Array.isArray(field) && field.length === 2 && typeof field[0] === "string" &&
+      /^component-\d+-field-[0-3]$/.test(field[0]) && typeof field[1] === "boolean");
+}
+
+async function encodeShare(payload) {
+  const bytes = new TextEncoder().encode(JSON.stringify(payload));
+  if (bytes.length > maxShareBytes) throw new Error("Report is too large for a shareable link.");
+  const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"));
+  const compressed = new Uint8Array(await new Response(stream).arrayBuffer());
+  // Work in chunks to avoid a call-stack overflow on large reports.
+  let binary = "";
+  for (let offset = 0; offset < compressed.length; offset += 8192) {
+    binary += String.fromCharCode(...compressed.subarray(offset, offset + 8192));
+  }
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+async function decodeShare(encoded) {
+  if (!/^[A-Za-z0-9_-]+$/.test(encoded) || encoded.length > Math.ceil(maxShareBytes * 1.5)) {
+    throw new Error("Invalid or oversized report link.");
+  }
+  const binary = atob(encoded.replace(/-/g, "+").replace(/_/g, "/"));
+  const bytes = Uint8Array.from(binary, character => character.charCodeAt(0));
+  const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip")).getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let size = 0;
+  let json = "";
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > maxShareBytes) throw new Error("Report is too large.");
+      json += decoder.decode(value, { stream: true });
+    }
+    json += decoder.decode();
+  } finally {
+    await reader.cancel();
+  }
+  const payload = JSON.parse(json);
+  if (!validSharePayload(payload)) throw new Error("Invalid or unsupported report link.");
+  return payload;
+}
+
+function renderSharedReport(payload) {
+  return renderReport(payload.before, payload.after, payload.hideUnmodified,
+    payload.showMinimal, new Map(payload.fieldStates));
+}
+
 const form = document.querySelector("#comparison");
 const original = document.querySelector("#original");
 const updated = document.querySelector("#updated");
@@ -571,6 +648,14 @@ const downloadFilename = document.querySelector("#download-filename");
 const status = document.querySelector("#status");
 const results = document.querySelector("#results");
 const viewButton = form.querySelector('[name="view"]');
+const shareOutput = document.querySelector("#share-output");
+const shareURL = document.querySelector("#share-url");
+const shareWarning = document.querySelector("#share-warning");
+const openShare = document.querySelector("#open-share");
+const sharedHeading = document.querySelector("#shared-heading");
+const sharedTitle = document.querySelector("#shared-title");
+const sharedStatus = document.querySelector("#shared-status");
+const editorIntro = document.querySelector(".intro");
 const styles = document.createElement("style");
 styles.textContent = reportStyles;
 document.head.append(styles);
@@ -602,12 +687,39 @@ function updateControls() {
   }
   status.textContent = "";
   results.hidden = true;
+  clearShare();
+}
+
+let shareGeneration = 0;
+function clearShare() {
+  shareGeneration++;
+  if (!shareOutput.hidden || status.textContent === "Creating shareable link…") status.textContent = "";
+  shareOutput.hidden = true;
+  shareURL.value = "";
+  openShare.removeAttribute("href");
+}
+
+async function copyShare() {
+  const generation = shareGeneration;
+  try {
+    await navigator.clipboard.writeText(shareURL.value);
+    if (generation !== shareGeneration) return;
+    status.textContent = "Shareable link copied. Paste it into your Google Doc.";
+  } catch {
+    if (generation !== shareGeneration) return;
+    shareURL.focus();
+    shareURL.select();
+    status.textContent = "Shareable link ready. Copy the selected link with your keyboard.";
+  }
 }
 
 original.addEventListener("input", updateControls);
 updated.addEventListener("input", updateControls);
+downloadFilename.addEventListener("input", clearShare);
+document.querySelector("#copy-share").addEventListener("click", copyShare);
 results.addEventListener("change", syncRubricFields);
-form.addEventListener("submit", event => {
+results.addEventListener("change", clearShare);
+form.addEventListener("submit", async event => {
   event.preventDefault();
   const [before, after] = readInputs();
   if (before.error || after.error) {
@@ -615,11 +727,35 @@ form.addEventListener("submit", event => {
     return;
   }
   if (before.format === "blank" && after.format === "blank") return;
-  const hideUnmodified = results.querySelector('[name="hide-unchanged"]')?.checked;
-  const showMinimal = results.querySelector('[name="show-minimal"]')?.checked;
+  const hideUnmodified = results.hidden ? true : results.querySelector('[name="hide-unchanged"]')?.checked ?? true;
+  const showMinimal = results.hidden ? false : results.querySelector('[name="show-minimal"]')?.checked ?? false;
   const fieldStates = results.hidden ? undefined : new Map(
     Array.from(results.querySelectorAll('[name="collapse-field"]'), field => [field.id, field.checked])
   );
+  if (event.submitter?.name === "share") {
+    clearShare();
+    const generation = shareGeneration;
+    status.textContent = "Creating shareable link…";
+    try {
+      const encoded = await encodeShare({
+        version: 1, title: reportTitle(downloadFilename.value || downloadFilename.placeholder),
+        before, after, hideUnmodified, showMinimal, fieldStates: Array.from(fieldStates ?? [])
+      });
+      if (generation !== shareGeneration) return;
+      const url = new URL(window.location.href);
+      url.hash = sharePrefix + encoded;
+      shareURL.value = url.href;
+      openShare.href = url.href;
+      shareWarning.hidden = url.href.length <= 8000;
+      shareOutput.hidden = false;
+      await copyShare();
+    } catch {
+      if (generation === shareGeneration) {
+        status.textContent = "Unable to create a shareable link. Try a smaller report or download the HTML.";
+      }
+    }
+    return;
+  }
   const content = renderReport(before, after, hideUnmodified, showMinimal, fieldStates);
   if (event.submitter?.name !== "download") {
     results.innerHTML = content;
@@ -641,4 +777,37 @@ form.addEventListener("submit", event => {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
   status.textContent = "HTML download requested.";
 });
-updateControls();
+
+async function loadSharedReport() {
+  const shared = window.location.hash.startsWith(sharePrefix);
+  if (!shared) {
+    editorIntro.hidden = false;
+    form.hidden = false;
+    sharedHeading.hidden = true;
+    document.title = "Rubric Diff Report";
+    updateControls();
+    return;
+  }
+  editorIntro.hidden = true;
+  form.hidden = true;
+  results.hidden = true;
+  sharedHeading.hidden = false;
+  sharedTitle.textContent = "Shared rubric report";
+  sharedStatus.textContent = "Opening report…";
+  const hash = window.location.hash;
+  try {
+    const payload = await decodeShare(hash.slice(sharePrefix.length));
+    if (window.location.hash !== hash) return;
+    sharedTitle.textContent = payload.title;
+    document.title = `${payload.title} | Rubric Diff Report`;
+    results.innerHTML = renderSharedReport(payload);
+    results.hidden = false;
+    sharedStatus.textContent = "";
+  } catch {
+    if (window.location.hash !== hash) return;
+    sharedStatus.textContent = "This report link could not be opened. It may be incomplete, invalid, or unsupported by this browser.";
+  }
+}
+
+window.addEventListener("hashchange", loadSharedReport);
+loadSharedReport();

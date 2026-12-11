@@ -5,9 +5,13 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 
 // Exercise the report logic without bootstrapping the browser form.
-const context = vm.createContext({ crypto: webcrypto });
+const context = vm.createContext({
+  crypto: webcrypto, Blob, Response, TextEncoder, TextDecoder,
+  CompressionStream, DecompressionStream, btoa, atob
+});
 vm.runInContext(fs.readFileSync(`${__dirname}/app.js`, "utf8").split('const form = document.querySelector')[0], context);
-const { parseRubric, pairComponents, renderReport, standaloneReport } = context;
+const { parseRubric, pairComponents, renderReport, standaloneReport,
+  reportTitle, encodeShare, decodeShare, renderSharedReport } = context;
 const rubric = entries => entries.map(([name, body], i) => `${i + 1}.\nComponent: ${name}\n${body}`).join("\n\n");
 const pairs = (before, after) => pairComponents(parseRubric(before).components, parseRubric(after).components);
 const statuses = html => [...html.matchAll(/<section class="tile" data-status="([^"]+)"/g)].map(match => match[1]);
@@ -311,4 +315,60 @@ test("malformed and unrelated JSON get appropriate feedback", () => {
   assert.match(parseRubric('{"components": []}').error, /"criteria" array/);
   assert.match(parseRubric(jsonRubric(null)).error, /Criterion 1/);
   assert.match(parseRubric(jsonRubric({ answerOptions: [null] })).error, /Criterion 1/);
+});
+
+const sharePayload = (before, after, overrides = {}) => ({
+  version: 1, title: "Rubric-Diff-Report", before: parseRubric(before), after: parseRubric(after),
+  hideUnmodified: true, showMinimal: false, fieldStates: [], ...overrides
+});
+
+test("share links round-trip the report title, Unicode, and independent collapse settings", async () => {
+  const before = jsonRubric(jsonCriterion);
+  const after = jsonRubric({ ...jsonCriterion, questionDescription: "Check citations — café 🧪." });
+  const payload = sharePayload(before, after, {
+    title: reportTitle("  Résumé V2.html  "), hideUnmodified: true, showMinimal: true,
+    fieldStates: [["component-1-field-0", false]]
+  });
+  const encoded = await encodeShare(payload);
+  assert.match(encoded, /^[A-Za-z0-9_-]+$/);
+  const decoded = await decodeShare(encoded);
+  assert.equal(JSON.stringify(decoded), JSON.stringify(payload));
+  assert.equal(decoded.title, "Résumé V2");
+  assert.equal(renderSharedReport(decoded), renderReport(before, after, true, true,
+    new Map(payload.fieldStates)));
+  assert.match(renderSharedReport(decoded), /id="component-1-field-0" aria-label="Hide unchanged text in Question">/);
+  assert.match(renderSharedReport(decoded), /id="component-1-field-2" aria-label="Hide unchanged text in Answer options" checked>/);
+});
+
+test("share links support single rubrics and hide ignored JSON metadata", async () => {
+  const raw = JSON.stringify({ source: "PRIVATE_SOURCE_METADATA", criteria: [
+    { ...jsonCriterion, useAllSteps: true, steps: ["PRIVATE_IGNORED_STEP"] }
+  ] });
+  const payload = sharePayload("", raw);
+  const decoded = await decodeShare(await encodeShare(payload));
+  assert.doesNotMatch(JSON.stringify(decoded), /PRIVATE_SOURCE_METADATA|PRIVATE_IGNORED_STEP/);
+  assert.match(renderSharedReport(decoded), />New rubric<\/h2>/);
+  assert.equal(renderSharedReport(decoded), renderReport("", raw));
+});
+
+test("share links reject corrupt, incompatible, or malformed payloads", async () => {
+  const payload = sharePayload("Previous", "Updated");
+  for (const encoded of ["", "<script>", "abc", (await encodeShare(payload)).slice(0, -12)]) {
+    await assert.rejects(decodeShare(encoded));
+  }
+  for (const invalid of [
+    { ...payload, version: 2 },
+    { ...payload, title: "" },
+    { ...payload, before: { format: "text", preamble: [], components: [{ name: "<script>" }] } },
+    { ...payload, fieldStates: [["component-1-field-0", "false"]] }
+  ]) await assert.rejects(decodeShare(await encodeShare(invalid)));
+});
+
+test("share report filename handling and HTML escaping", async () => {
+  assert.equal(reportTitle(""), "Rubric-Diff-Report");
+  assert.equal(reportTitle("  Diff v3.HTML  "), "Diff v3");
+  const payload = sharePayload("1: Accuracy\nOld", "1: Accuracy\n<img src=x onerror=alert(1)>");
+  const report = renderSharedReport(await decodeShare(await encodeShare(payload)));
+  assert.doesNotMatch(report, /<img/);
+  assert.match(report, /&lt;/);
 });
