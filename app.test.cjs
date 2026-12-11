@@ -159,7 +159,7 @@ test("raw and fenced JSON produce matching criteria and readable, escaped report
   const raw = jsonRubric(jsonCriterion);
   const fenced = ["\x60\x60\x60json", JSON.stringify({ criteria: [jsonCriterion] }, null, 2), "\x60\x60\x60"].join("\r\n");
   assert.equal(parseRubric(raw).format, "json");
-  const report = renderReport(raw, fenced, true);
+  const report = renderReport(raw, fenced);
   assert.deepEqual(statuses(report), ["unchanged"]);
   for (const field of [
     "Check &lt;facts&gt; and evidence.", "Answer options", "Score: 0",
@@ -167,6 +167,7 @@ test("raw and fenced JSON produce matching criteria and readable, escaped report
     "Error categories", "Factual"
   ]) assert.ok(report.includes(field), field);
   assert.match(standaloneReport(report), /<input type="checkbox" checked> Hide unchanged/);
+  assert.match(standaloneReport(renderReport(raw, fenced, false)), /<input type="checkbox"> Hide unchanged/);
 });
 
 test("JSON matches unique IDs across title edits and keeps field changes aligned", () => {

@@ -425,7 +425,7 @@ ${cards || (rubric.format === "json" ? "<p>This rubric has no criteria.</p>" : "
 ${reportCredit}`;
 }
 
-function renderReport(before, after, hideUnmodified = false) {
+function renderReport(before, after, hideUnmodified = true) {
   const original = typeof before === "string" ? parseRubric(before) : before;
   const updated = typeof after === "string" ? parseRubric(after) : after;
   if (original.error || updated.error) {
@@ -573,7 +573,7 @@ form.addEventListener("submit", event => {
     return;
   }
   if (before.format === "blank" && after.format === "blank") return;
-  const hideUnmodified = results.querySelector('.report-option input')?.checked ?? false;
+  const hideUnmodified = results.querySelector('.report-option input')?.checked;
   const content = renderReport(before, after, hideUnmodified);
   if (event.submitter?.name !== "download") {
     results.innerHTML = content;
