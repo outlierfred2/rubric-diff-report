@@ -73,7 +73,9 @@ function renderRubricText(text, wordChanges = []) {
       html += escapeHTML(text.slice(cursor, markStart));
       html += `<mark class="word-change">${escapeHTML(text.slice(markStart, markEnd))}</mark>`;
       cursor = markEnd;
-      if (stop <= end) nextChange++;
+      // Resume a change that crosses an issue label boundary in the next segment.
+      if (stop > end) break;
+      nextChange++;
     }
     html += escapeHTML(text.slice(cursor, end));
     cursor = end;
@@ -359,17 +361,19 @@ function renderRows(changes) {
 
 function renderTile(id, title, left, right, originalHeading, updatedHeading,
   headingChanged = originalHeading !== updatedHeading, fields) {
-  const sections = (fields ?? [[null, left, right]]).map(([label, before, after]) => ({
-    label, ...compare(trimTrailingBlanks(before ?? []), trimTrailingBlanks(after ?? []), true)
-  }));
+  const sections = (fields ?? [[null, left, right]]).map(([label, before, after]) => {
+    const { changes, coarse } = compare(trimTrailingBlanks(before ?? []), trimTrailingBlanks(after ?? []), true);
+    return { label, changes, coarse, changed: changes.some(([kind]) => kind !== "same") };
+  });
   const kind = !left ? "added" : !right ? "removed"
-    : headingChanged || sections.some(({ changes }) => changes.some(([type]) => type !== "same"))
+    : headingChanged || sections.some(section => section.changed)
       ? "modified" : "unchanged";
   const columnHeading = (label, block, heading) => {
     const detail = block ? heading : "Component absent";
     return `<th scope="col">${label}${detail ? `<small>${renderRubricText(detail)}</small>` : ""}</th>`;
   };
-  const rows = sections.map(({ label, changes }) => {
+  const rows = sections.map(({ label, changes, changed }) => {
+    if (label === "Error categories" && !changed) return "";
     const heading = label ? `<tr class="field-heading"><th colspan="2" scope="rowgroup">${label}</th></tr>` : "";
     const body = renderRows(changes);
     return heading || body ? `<tbody>${heading}${body}</tbody>` : "";
@@ -425,7 +429,7 @@ ${cards || (rubric.format === "json" ? "<p>This rubric has no criteria.</p>" : "
 ${reportCredit}`;
 }
 
-function renderReport(before, after, hideUnmodified = true) {
+function renderReport(before, after, hideUnmodified = true, showMinimal = false) {
   const original = typeof before === "string" ? parseRubric(before) : before;
   const updated = typeof after === "string" ? parseRubric(after) : after;
   if (original.error || updated.error) {
@@ -452,8 +456,12 @@ ${updated.error ? `<p>Updated rubric. ${escapeHTML(updated.error)}</p>` : ""}`;
   const summary = Object.entries(totals).map(([kind, count]) =>
     `<li class="badge ${kind}"><strong>${count}</strong> ${kind}</li>`).join("");
   return `<h2 id="report-title" tabindex="-1">Component comparison</h2>
-${components.length ? `<div class="report-toolbar"><ul class="report-summary" aria-label="Component totals">${summary}</ul>
-<label class="report-option"><input type="checkbox"${hideUnmodified ? " checked" : ""}> Hide unchanged</label></div>` : ""}
+${components.length || preamble ? `<div class="report-toolbar">
+${components.length ? `<ul class="report-summary" aria-label="Component totals">${summary}</ul>` : ""}
+<div class="report-options">
+<label class="report-option"><input type="checkbox" name="hide-unchanged"${hideUnmodified ? " checked" : ""}> Hide unchanged rubrics</label>
+<label class="report-option minimal-option"><input type="checkbox" name="show-minimal"${showMinimal ? " checked" : ""}> Show minimal changes</label>
+</div></div>` : ""}
 ${components.length ? tiles : original.format === "json" || updated.format === "json"
     ? "<p>No criteria to compare.</p>"
     : '<p>No numbered component headings found. Start each section with a number such as <code>1.</code> on one line and <code>Component: Accuracy</code> on the next.</p>'}
@@ -467,11 +475,14 @@ const reportStyles = `
 .rubric-report .report-credit{margin:0 0 12px;color:#526460;font-size:.85rem}
 .rubric-report .report-credit a{color:#076348}
 .rubric-report .report-toolbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin:14px 0 22px}
+.rubric-report .report-options{display:flex;flex-wrap:wrap;gap:6px 16px}
 .rubric-report .report-option{display:flex;align-items:center;gap:8px;width:fit-content;margin:0;padding:0;border:0;font-size:.88rem;font-weight:650;cursor:pointer}
 .rubric-report .report-option input{accent-color:#076348}
-.rubric-report:has(.report-option input:checked) .tile[data-status="unchanged"]:not([aria-labelledby="outside-components"]),
+.rubric-report:not(:has([name="hide-unchanged"]:checked)) .minimal-option,
+.rubric-report:has([name="hide-unchanged"]:checked) .tile[data-status="unchanged"]:not([aria-labelledby="outside-components"]),
+.rubric-report:has([name="hide-unchanged"]:checked):has([name="show-minimal"]:checked) tr:has(> td.same),
 .rubric-report .no-component-changes{display:none}
-.rubric-report:has(.report-option input:checked):not(:has(.tile[data-status]:not([data-status="unchanged"]):not([aria-labelledby="outside-components"]))) .no-component-changes{display:block}
+.rubric-report:has([name="hide-unchanged"]:checked):not(:has(.tile[data-status]:not([data-status="unchanged"]):not([aria-labelledby="outside-components"]))) .no-component-changes{display:block}
 .rubric-report h2{margin:0;font-size:1.65rem}
 .rubric-report .report-summary{display:flex;flex-wrap:wrap;gap:6px;margin:0;padding:0;list-style:none}
 .rubric-report .badge{padding:4px 9px;border-radius:6px;font-size:.8rem;font-weight:650;text-transform:capitalize}
@@ -573,8 +584,9 @@ form.addEventListener("submit", event => {
     return;
   }
   if (before.format === "blank" && after.format === "blank") return;
-  const hideUnmodified = results.querySelector('.report-option input')?.checked;
-  const content = renderReport(before, after, hideUnmodified);
+  const hideUnmodified = results.querySelector('[name="hide-unchanged"]')?.checked;
+  const showMinimal = results.querySelector('[name="show-minimal"]')?.checked;
+  const content = renderReport(before, after, hideUnmodified, showMinimal);
   if (event.submitter?.name !== "download") {
     results.innerHTML = content;
     results.hidden = false;

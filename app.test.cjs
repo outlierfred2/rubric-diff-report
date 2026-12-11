@@ -163,11 +163,14 @@ test("raw and fenced JSON produce matching criteria and readable, escaped report
   assert.deepEqual(statuses(report), ["unchanged"]);
   for (const field of [
     "Check &lt;facts&gt; and evidence.", "Answer options", "Score: 0",
-    "Justification required: No", "Error category: None", "Error category: Factual",
-    "Error categories", "Factual"
+    "Justification required: No", "Error category: None", "Error category: Factual"
   ]) assert.ok(report.includes(field), field);
-  assert.match(standaloneReport(report), /<input type="checkbox" checked> Hide unchanged/);
-  assert.match(standaloneReport(renderReport(raw, fenced, false)), /<input type="checkbox"> Hide unchanged/);
+  assert.doesNotMatch(report, /Error categories/);
+  assert.match(standaloneReport(report), /name="hide-unchanged" checked> Hide unchanged rubrics/);
+  assert.match(standaloneReport(report), /name="show-minimal"> Show minimal changes/);
+  const withMinimal = standaloneReport(renderReport(raw, fenced, false, true));
+  assert.match(withMinimal, /name="hide-unchanged"> Hide unchanged rubrics/);
+  assert.match(withMinimal, /name="show-minimal" checked> Show minimal changes/);
 });
 
 test("JSON matches unique IDs across title edits and keeps field changes aligned", () => {
@@ -181,6 +184,7 @@ test("JSON matches unique IDs across title edits and keeps field changes aligned
   assert.match(report, /Score: <mark class="word-change">0<\/mark>/);
   assert.match(report, /Score: <mark class="word-change">2<\/mark>/);
   assert.match(report, /<strong>1<\/strong> modified/);
+  assert.doesNotMatch(report, /Error categories/);
 });
 
 test("duplicate JSON IDs fall back to names and text remains compatible", () => {
@@ -192,11 +196,23 @@ test("duplicate JSON IDs fall back to names and text remains compatible", () => 
     jsonRubric(jsonCriterion))), ["modified"]);
 });
 
-test("criterion-level error category changes appear in their own section", () => {
-  const after = { ...jsonCriterion, errorCategories: ["Factual", "Reasoning"] };
-  const report = renderReport(jsonRubric(jsonCriterion), jsonRubric(after));
-  assert.deepEqual(statuses(report), ["modified"]);
-  assert.match(report, /Error categories<\/th><\/tr>[\s\S]*<mark class="word-change">Reasoning<\/mark>/);
+test("added and removed criterion-level error categories appear in their own section", () => {
+  const unchanged = "[All] [All] [Fail - Missing / Fabricated Evidence]";
+  const removed = "[All] [All] [Non-Fail - Incorrect Citation Location]";
+  for (const toRubric of [
+    categories => jsonRubric({ ...jsonCriterion, errorCategories: categories }),
+    categories => rubric([["Accuracy", ["Error categories:", ...categories].join("\n")]])
+  ]) {
+    const before = toRubric([unchanged, removed]);
+    const after = toRubric([unchanged]);
+    for (const [left, right, kind] of [[before, after, "removed"], [after, before, "added"]]) {
+      const report = renderReport(left, right, true, true);
+      assert.deepEqual(statuses(report), ["modified"]);
+      const [, section] = report.match(/Error categories<\/th><\/tr>(.*?)<\/tbody>/s);
+      assert.match(section, new RegExp(`class="${kind}"[^\\n]*Incorrect Citation Location`));
+    }
+    assert.doesNotMatch(renderReport(after, after, false), /Error categories|Missing \/ Fabricated Evidence/);
+  }
 });
 
 test("ignored criterion fields neither display nor count as changes", () => {
