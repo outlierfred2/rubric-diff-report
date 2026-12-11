@@ -2,7 +2,7 @@
 
 const lines = text => text === "" ? [] : text.split(/\r\n?|\n/);
 
-function compare(before, after) {
+function compare(before, after, prioritizeText = false) {
   const changes = [];
   let start = 0;
   let endBefore = before.length;
@@ -23,18 +23,26 @@ function compare(before, after) {
   let left = start;
   let right = start;
   if (height && width && !coarse) {
+    // A text match outweighs every possible blank match in this section.
+    const textWeight = Math.min(height, width) + 1;
+    const weights = prioritizeText
+      ? before.slice(start, endBefore).map(line => line.trim() ? textWeight : 1)
+      : [];
     const matches = new Uint32Array((height + 1) * stride);
     for (let i = height - 1; i >= 0; i--) {
       for (let j = width - 1; j >= 0; j--) {
         const cell = i * stride + j;
+        const skipScore = Math.max(matches[cell + 1], matches[cell + stride]);
         matches[cell] = before[start + i] === after[start + j]
-          ? 1 + matches[cell + stride + 1]
-          : Math.max(matches[cell + 1], matches[cell + stride]);
+          ? Math.max(skipScore, (weights[i] ?? 1) + matches[cell + stride + 1])
+          : skipScore;
       }
     }
     while (left < endBefore && right < endAfter) {
-      const cell = (left - start) * stride + right - start;
-      if (before[left] === after[right]) {
+      const i = left - start;
+      const cell = i * stride + right - start;
+      const matchScore = (weights[i] ?? 1) + matches[cell + stride + 1];
+      if (before[left] === after[right] && matchScore === matches[cell]) {
         changes.push(["same", before[left++]]);
         right++;
       } else if (matches[cell + stride] >= matches[cell + 1]) {
@@ -85,6 +93,8 @@ const explicitHeading = /^\s*(\d+)(?:\s*:\s*Component\s*[-–—]|\s*\.\s*Compon
 const numberedHeading = /^\s*(\d+)\s*:\s*(\S.*?)\s*$/;
 const numberLine = /^\s*(\d+)\s*\.\s*$/;
 const componentLine = /^\s*Component\s*:\s*(\S.*?)\s*$/i;
+const fieldLabels = ["Question", "Description", "Answer options", "Error categories"];
+const textFieldHeading = /^(?:#{1,6}\s+)?(?:\*\*)?(Question|Description|Answer options|Error categories)(?:\*\*)?(?::(?:\*\*)?[ \t]*(.*)|[ \t]*)$/i;
 
 function parseRubric(text) {
   const source = text.trim();
@@ -190,7 +200,29 @@ function parseTextRubric(text) {
       content.push(line);
     }
   }
+  for (const component of components) {
+    const fields = parseTextFields(component.content);
+    if (fields) component.fields = fields;
+  }
   return { preamble, components };
+}
+
+function parseTextFields(content) {
+  const fields = new Map([[null, []]]);
+  let current = fields.get(null);
+  for (const line of content) {
+    const heading = line.trimStart().match(textFieldHeading);
+    const label = heading && fieldLabels.find(field => field.toLowerCase() === heading[1].toLowerCase());
+    if (!label || fields.has(label)) {
+      current.push(line);
+      continue;
+    }
+    current = heading[2] ? [heading[2]] : [];
+    fields.set(label, current);
+  }
+  if (fields.size === 1) return;
+  return [null, ...fieldLabels].filter(label => fields.has(label))
+    .map(label => [label, trimTrailingBlanks(fields.get(label))]);
 }
 
 function groupComponents(components, key) {
@@ -328,7 +360,7 @@ function renderRows(changes) {
 function renderTile(id, title, left, right, originalHeading, updatedHeading,
   headingChanged = originalHeading !== updatedHeading, fields) {
   const sections = (fields ?? [[null, left, right]]).map(([label, before, after]) => ({
-    label, ...compare(trimTrailingBlanks(before ?? []), trimTrailingBlanks(after ?? []))
+    label, ...compare(trimTrailingBlanks(before ?? []), trimTrailingBlanks(after ?? []), true)
   }));
   const kind = !left ? "added" : !right ? "removed"
     : headingChanged || sections.some(({ changes }) => changes.some(([type]) => type !== "same"))
@@ -356,7 +388,7 @@ function pairFields(left, right) {
   if ((left && !left.fields) || (right && !right.fields)) return;
   const before = new Map(left?.fields);
   const after = new Map(right?.fields);
-  return [...new Set([...before.keys(), ...after.keys()])]
+  return [null, ...fieldLabels]
     .filter(label => before.get(label)?.length || after.get(label)?.length)
     .map(label => [label, before.get(label), after.get(label)]);
 }
@@ -382,7 +414,7 @@ ${body}
         const content = label === "Answer options" || label === "Error categories"
           ? `<ul>${values.map(value => `<li class="line">${renderRubricText(value)}</li>`).join("")}</ul>`
           : paragraph(values);
-        return `<div class="rubric-field"><h4>${label}</h4>${content}</div>`;
+        return `<div class="rubric-field">${label ? `<h4>${label}</h4>` : ""}${content}</div>`;
       }).join("")
       : paragraph(trimTrailingBlanks(component.content));
     return tile(`component-${index + 1}`, componentTitle(component), body);
@@ -461,7 +493,7 @@ const reportStyles = `
 .rubric-report table{width:100%;border-collapse:collapse;table-layout:fixed}
 .rubric-report th,.rubric-report td{padding:8px 12px;text-align:left;vertical-align:top;overflow-wrap:anywhere}
 .rubric-report th{width:50%;background:#f4f7f5;font-size:.85rem;border-top:1px solid #cddbd4}
-.rubric-report .field-heading th{padding-block:5px;background:#eef3ef;color:#354e44;font-size:.78rem;font-weight:700}
+.rubric-report .field-heading th{padding:10px 16px;background:#eef3ef;border-top:1px solid #cddbd4}
 .rubric-report th small{display:block;color:#526460;font-size:.82rem;font-weight:400}
 .rubric-report td{border-top:1px solid #e0e8e3;font-size:.9rem}
 .rubric-report :is(th,td) + :is(th,td){border-left:1px solid #cddbd4}
@@ -472,7 +504,8 @@ const reportStyles = `
 .rubric-report .new-rubric-title{margin-bottom:18px}
 .rubric-report .rubric-card > p,.rubric-report .rubric-field{margin:0;padding:12px 16px;overflow-wrap:anywhere}
 .rubric-report .rubric-field + .rubric-field{border-top:1px solid #e0e8e3}
-.rubric-report .rubric-field h4{margin:0 0 6px;color:#354e44;font-size:.85rem}
+.rubric-report :is(.rubric-field h4,.field-heading th){color:#354e44;font-size:.85rem;font-weight:700}
+.rubric-report .rubric-field h4{margin:0 0 6px}
 .rubric-report .rubric-field p,.rubric-report .rubric-field ul{margin:0}
 .rubric-report .rubric-field ul{padding-inline-start:1.25em}
 .rubric-report .rubric-field li + li{margin-top:6px}

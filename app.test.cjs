@@ -89,6 +89,24 @@ test("a single text rubric is readable with either side blank", () => {
   assert.match(renderReport("", "An unstructured rubric."), /An unstructured rubric\./);
 });
 
+test("labeled text uses the same sections in New Rubric and the side-by-side diff", () => {
+  const text = rubric([["Accuracy", [
+    "Context for the reviewer.", "## Question", "Is the answer correct?", "",
+    "**Description:** Check facts.", "Answer options:", "Pass", "Fail"
+  ].join("\n")]]);
+  const updated = text.replace("Check facts.", "Check citations.") + "\nError categories: Factual";
+  const preview = renderReport("", updated);
+  const diff = renderReport(text, updated);
+  const fieldNames = [...preview.matchAll(/<h4>([^<]+)<\/h4>/g)].map(match => match[1]);
+  assert.deepEqual(fieldNames, ["Question", "Description", "Answer options", "Error categories"]);
+  const sections = [...diff.matchAll(/scope="rowgroup">([^<]+)<\/th><\/tr>(.*?)<\/tbody>/gs)];
+  assert.deepEqual(sections.map(match => match[1]), fieldNames);
+  const [, description] = sections;
+  assert.match(description[2], /<mark class="word-change">citations<\/mark>/);
+  assert.match(diff, /<td class="same"><span class="line">Context for the reviewer\.<\/span><\/td>/);
+  assert.match(sections.at(-1)[2], /class="gap".*class="added"/);
+});
+
 const jsonRubric = (...criteria) => JSON.stringify({ criteria });
 const jsonCriterion = {
   id: "accuracy",
@@ -109,6 +127,33 @@ const jsonCriterion = {
   fromBankId: null,
   index: 0
 };
+
+test("Bad evidence description keeps identical paragraphs aligned across blank lines", () => {
+  const evidence = "Valid evidence: what the user, system or developer supplied; tool calls and their results; sources the agent opened; compaction summaries; subagent tool results.";
+  const tables = "Tables: a cell claim's quote must decide that value for that row. A quote holding the same value in another row's context doesn't. On a calculated cell, the calculation in the rationale decides it: don't flag its quote for not stating the result.";
+  const note = "**NOTE 1:** If part of the claim isn't established anywhere in the trajectory or permitted web evidence, the verdict is wrong: flag it under Wrong verdict, not here.";
+  const guardrails = "Table guardrails (apply before counting):";
+  const original = [
+    "", evidence, "", "Don't flag a quote for being short.", "", tables,
+    "", "Root error only: count the issue once.", "", "Proof: name the claim row.", "", guardrails
+  ];
+  const updated = [
+    "", "Minor Issues:", "- Partial citation", "", "Non Issue:",
+    "- The quote is short but from valid evidence", "- The root error is already flagged",
+    "", note, "", evidence, "", tables, "", "Feedback: name the claim row.", "", guardrails
+  ];
+  const asRubric = description => jsonRubric({
+    ...jsonCriterion, title: "Bad evidence", questionDescription: description.join("\n")
+  });
+  const report = renderReport(asRubric(original), asRubric(updated));
+  assert.deepEqual(statuses(report), ["modified"]);
+  for (const paragraph of [evidence, tables]) {
+    const cell = `<td class="same"><span class="line">${paragraph}</span></td>`;
+    assert.ok(report.includes(`<tr>${cell}${cell}</tr>`), paragraph);
+  }
+  const insertion = `<td class="gap"></td><td class="added"><span class="marker" aria-label="+ Added">+</span><span class="line">${note}</span></td>`;
+  assert.ok(report.replace(/<mark class="word-change">|<\/mark>/g, "").includes(insertion), note);
+});
 
 test("raw and fenced JSON produce matching criteria and readable, escaped report fields", () => {
   const raw = jsonRubric(jsonCriterion);
