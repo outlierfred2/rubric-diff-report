@@ -460,7 +460,9 @@ ${components.length || preamble ? `<div class="report-toolbar">
 ${components.length ? `<ul class="report-summary" aria-label="Component totals">${summary}</ul>` : ""}
 <div class="report-options">
 <label class="report-option"><input type="checkbox" name="hide-unchanged"${hideUnmodified ? " checked" : ""}> Hide unchanged rubrics</label>
-<label class="report-option minimal-option"><input type="checkbox" name="show-minimal"${showMinimal ? " checked" : ""}> Show minimal changes</label>
+<label class="report-option minimal-option"><input type="checkbox" name="show-minimal"${showMinimal ? " checked" : ""}>
+<span class="collapse-label">Collapse to minimal changes</span>
+<span class="expand-label">Expand changes</span></label>
 </div></div>` : ""}
 ${components.length ? tiles : original.format === "json" || updated.format === "json"
     ? "<p>No criteria to compare.</p>"
@@ -475,10 +477,17 @@ const reportStyles = `
 .rubric-report .report-credit{margin:0 0 12px;color:#526460;font-size:.85rem}
 .rubric-report .report-credit a{color:#076348}
 .rubric-report .report-toolbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin:14px 0 22px}
-.rubric-report .report-options{display:flex;flex-wrap:wrap;gap:6px 16px}
+.rubric-report .report-options{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px}
 .rubric-report .report-option{display:flex;align-items:center;gap:8px;width:fit-content;margin:0;padding:0;border:0;font-size:.88rem;font-weight:650;cursor:pointer}
 .rubric-report .report-option input{accent-color:#076348}
+.rubric-report .minimal-option{position:relative;display:grid;padding:5px 10px;border:1px solid #9bada4;border-radius:8px;background:#fff;color:#076348;text-align:center}
+.rubric-report .minimal-option input{position:absolute;width:1px;height:1px;clip-path:inset(50%)}
+.rubric-report .minimal-option span{grid-area:1/1}
+.rubric-report .minimal-option:hover{background:#eef3ef}
+.rubric-report .minimal-option:has(input:focus-visible){outline:2px solid #076348;outline-offset:2px}
 .rubric-report:not(:has([name="hide-unchanged"]:checked)) .minimal-option,
+.rubric-report .minimal-option:has(input:checked) .collapse-label,
+.rubric-report .minimal-option:has(input:not(:checked)) .expand-label{visibility:hidden}
 .rubric-report:has([name="hide-unchanged"]:checked) .tile[data-status="unchanged"]:not([aria-labelledby="outside-components"]),
 .rubric-report:has([name="hide-unchanged"]:checked):has([name="show-minimal"]:checked) tr:has(> td.same),
 .rubric-report .no-component-changes{display:none}

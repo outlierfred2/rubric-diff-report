@@ -167,10 +167,11 @@ test("raw and fenced JSON produce matching criteria and readable, escaped report
   ]) assert.ok(report.includes(field), field);
   assert.doesNotMatch(report, /Error categories/);
   assert.match(standaloneReport(report), /name="hide-unchanged" checked> Hide unchanged rubrics/);
-  assert.match(standaloneReport(report), /name="show-minimal"> Show minimal changes/);
-  const withMinimal = standaloneReport(renderReport(raw, fenced, false, true));
-  assert.match(withMinimal, /name="hide-unchanged"> Hide unchanged rubrics/);
-  assert.match(withMinimal, /name="show-minimal" checked> Show minimal changes/);
+  assert.match(standaloneReport(report), /name="show-minimal">\s*<span class="collapse-label">Collapse to minimal changes<\/span>/);
+  const withMinimal = standaloneReport(renderReport(raw, fenced, true, true));
+  assert.match(withMinimal, /name="hide-unchanged" checked> Hide unchanged rubrics/);
+  assert.match(withMinimal, /name="show-minimal" checked>[\s\S]*?<span class="expand-label">Expand changes<\/span>/);
+  assert.match(standaloneReport(renderReport(raw, fenced, false)), /name="hide-unchanged"> Hide unchanged rubrics/);
 });
 
 test("JSON matches unique IDs across title edits and keeps field changes aligned", () => {
