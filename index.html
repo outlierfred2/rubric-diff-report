@@ -28,6 +28,7 @@
 <button type="submit" name="download" disabled>Download HTML <span aria-hidden="true">↓</span></button>
 </div>
 <button type="submit" name="share" disabled>Create shareable link <span aria-hidden="true">↗</span></button>
+<button type="submit" name="compact-share" title="Exclude unchanged criteria while keeping changed criteria expandable" disabled>Create compact link <span aria-hidden="true">↗</span></button>
 </div>
 <div id="share-output" hidden>
 <label for="share-url">Shareable report link</label>
@@ -37,6 +38,7 @@
 <a id="open-share" target="_blank" rel="noopener noreferrer">Open report</a>
 </div>
 <p>Anyone with this link can read the report. The report data is contained in the link itself.</p>
+<p id="compact-share-note" hidden>Compact link: unchanged criteria are excluded. Changed criteria and their expandable fields are included.</p>
 <p id="share-warning" hidden>Long link: some apps may truncate it. Test that it opens from your Google Doc before sharing, or use the HTML download instead.</p>
 </div>
 <p role="status" id="status"></p>

@@ -11,7 +11,7 @@ const context = vm.createContext({
 });
 vm.runInContext(fs.readFileSync(`${__dirname}/app.js`, "utf8").split('const form = document.querySelector')[0], context);
 const { parseRubric, pairComponents, renderReport, standaloneReport,
-  reportTitle, encodeShare, decodeShare, renderSharedReport } = context;
+  reportTitle, encodeShare, decodeShare, renderSharedReport, compactSharePayload } = context;
 const rubric = entries => entries.map(([name, body], i) => `${i + 1}.\nComponent: ${name}\n${body}`).join("\n\n");
 const pairs = (before, after) => pairComponents(parseRubric(before).components, parseRubric(after).components);
 const statuses = html => [...html.matchAll(/<section class="tile" data-status="([^"]+)"/g)].map(match => match[1]);
@@ -371,4 +371,61 @@ test("share report filename handling and HTML escaping", async () => {
   const report = renderSharedReport(await decodeShare(await encodeShare(payload)));
   assert.doesNotMatch(report, /<img/);
   assert.match(report, /&lt;/);
+});
+
+test("compact links omit unchanged criteria while retaining changed tiles, numbering and collapse settings", async () => {
+  const before = jsonRubric(
+    { ...jsonCriterion, id: "a", title: "Unchanged", questionDescription: "EXCLUDED_UNCHANGED_TEXT" },
+    { ...jsonCriterion, id: "b", title: "Changed" }
+  );
+  const after = jsonRubric(
+    { ...jsonCriterion, id: "a", title: "Unchanged", questionDescription: "EXCLUDED_UNCHANGED_TEXT" },
+    { ...jsonCriterion, id: "b", title: "Changed", questionDescription: "Updated description" }
+  );
+  const payload = sharePayload(before, after, {
+    showMinimal: true, fieldStates: [["component-1-field-0", false], ["component-2-field-0", false]]
+  });
+  const compact = await decodeShare(await encodeShare(compactSharePayload(payload)));
+  assert.equal(compact.version, 2);
+  assert.equal(compact.compact.unchanged, 1);
+  assert.doesNotMatch(JSON.stringify(compact), /EXCLUDED_UNCHANGED_TEXT/);
+  const report = renderSharedReport(compact);
+  const full = renderSharedReport(payload);
+  assert.equal(report.match(/<section class="tile" data-status="modified"[\s\S]*?<\/section>/)[0],
+    full.match(/<section class="tile" data-status="modified"[\s\S]*?<\/section>/)[0]);
+  assert.deepEqual(statuses(report), ["modified"]);
+  assert.match(report, /<strong>1<\/strong> unchanged/);
+  assert.match(report, /Compact report: unchanged criteria are omitted/);
+  assert.match(report, /id="component-2-field-0" aria-label="Hide unchanged text in Question">/);
+  assert.doesNotMatch(report, /Hide unchanged rubrics/);
+});
+
+test("compact link supports an entirely unchanged comparison", async () => {
+  const text = rubric(base);
+  const compact = await decodeShare(await encodeShare(compactSharePayload(sharePayload(text, text))));
+  const report = renderSharedReport(compact);
+  assert.match(report, /<strong>3<\/strong> unchanged/);
+  assert.match(report, /No modified, added, or removed components/);
+  assert.doesNotMatch(report, /No criteria to compare|component-1/);
+});
+
+test("compact link preserves original pairing for added, removed and edited criteria", async () => {
+  const before = rubric([["Accuracy", "A"], ["Clarity", "B"], ["Style", "C"]]);
+  const after = rubric([["Accuracy", "A"], ["New", "D"], ["Style", "Edited C"]]);
+  const compact = await decodeShare(await encodeShare(compactSharePayload(sharePayload(before, after))));
+  assert.deepEqual(statuses(renderSharedReport(compact)), ["added", "removed", "modified"]);
+});
+
+test("compact links substantially reduce length for large rubrics with few changed criteria", async t => {
+  const entries = Array.from({ length: 60 }, (_, i) => [
+    `Criterion ${i}`, Array.from({ length: 15 }, (_, j) =>
+      `Evidence detail ${i}-${j}: ${require("node:crypto").createHash("sha256").update(`${i}-${j}`).digest("hex")}`).join("\n")
+  ]);
+  const before = rubric(entries);
+  const after = rubric(entries.map((entry, i) => i === 24 ? [entry[0], entry[1] + "\nNew evidence"] : entry));
+  const payload = sharePayload(before, after);
+  const full = await encodeShare(payload);
+  const compact = await encodeShare(compactSharePayload(payload));
+  t.diagnostic(`Full: ${full.length} chars; compact: ${compact.length} chars`);
+  assert.ok(compact.length < full.length * 0.1);
 });

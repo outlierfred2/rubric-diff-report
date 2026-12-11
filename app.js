@@ -435,7 +435,14 @@ ${cards || (rubric.format === "json" ? "<p>This rubric has no criteria.</p>" : "
 ${reportCredit}`;
 }
 
-function renderReport(before, after, hideUnmodified = true, showMinimal = false, fieldStates) {
+function componentTile(pair, index, collapseFields, fieldStates) {
+  const { left, right } = pair;
+  return renderTile(`component-${index + 1}`, componentTitle(right ?? left),
+    left?.content, right?.content, left?.heading, right?.heading, left?.name !== right?.name,
+    pairFields(left, right), collapseFields, fieldStates);
+}
+
+function renderReport(before, after, hideUnmodified = true, showMinimal = false, fieldStates, compact) {
   const original = typeof before === "string" ? parseRubric(before) : before;
   const updated = typeof after === "string" ? parseRubric(after) : after;
   if (original.error || updated.error) {
@@ -446,13 +453,10 @@ ${updated.error ? `<p>Updated rubric. ${escapeHTML(updated.error)}</p>` : ""}`;
   const rubric = singleRubric(original, updated);
   if (rubric) return renderNewRubric(rubric);
 
-  const components = pairComponents(original.components, updated.components);
-  const totals = { modified: 0, added: 0, removed: 0, unchanged: 0 };
-  const tiles = components.map(({ left, right }, index) => {
-    const component = right ?? left;
-    const { kind, html } = renderTile(`component-${index + 1}`, componentTitle(component),
-      left?.content, right?.content, left?.heading, right?.heading, left?.name !== right?.name,
-      pairFields(left, right), hideUnmodified && showMinimal, fieldStates);
+  const components = compact?.pairs ?? pairComponents(original.components, updated.components);
+  const totals = { modified: 0, added: 0, removed: 0, unchanged: compact?.unchanged ?? 0 };
+  const tiles = components.map((pair, index) => {
+    const { kind, html } = componentTile(pair, compact ? pair.index : index, hideUnmodified && showMinimal, fieldStates);
     totals[kind]++;
     return html;
   }).join("");
@@ -461,19 +465,21 @@ ${updated.error ? `<p>Updated rubric. ${escapeHTML(updated.error)}</p>` : ""}`;
     : "";
   const summary = Object.entries(totals).map(([kind, count]) =>
     `<li class="badge ${kind}"><strong>${count}</strong> ${kind}</li>`).join("");
+  const hasComponents = components.length || totals.unchanged;
   return `<h2 id="report-title" tabindex="-1">Component comparison</h2>
-${components.length || preamble ? `<div class="report-toolbar">
-${components.length ? `<ul class="report-summary" aria-label="Component totals">${summary}</ul>` : ""}
+${compact ? '<p class="compact-note">Compact report: unchanged criteria are omitted. You can still expand fields within changed criteria.</p>' : ""}
+${hasComponents || preamble ? `<div class="report-toolbar">
+${hasComponents ? `<ul class="report-summary" aria-label="Component totals">${summary}</ul>` : ""}
 <div class="report-options">
-<label class="report-option"><input type="checkbox" name="hide-unchanged"${hideUnmodified ? " checked" : ""}> Hide unchanged rubrics</label>
+${compact ? '<input type="checkbox" name="hide-unchanged" checked hidden>' : `<label class="report-option"><input type="checkbox" name="hide-unchanged"${hideUnmodified ? " checked" : ""}> Hide unchanged rubrics</label>`}
 <label class="report-option minimal-option"><input type="checkbox" name="show-minimal"${showMinimal ? " checked" : ""}>
 <span class="collapse-label">Collapse to minimal changes</span>
 <span class="expand-label">Expand rubric fields</span></label>
 </div></div>` : ""}
-${components.length ? tiles : original.format === "json" || updated.format === "json"
+${hasComponents ? tiles : original.format === "json" || updated.format === "json"
     ? "<p>No criteria to compare.</p>"
     : '<p>No numbered component headings found. Start each section with a number such as <code>1.</code> on one line and <code>Component: Accuracy</code> on the next.</p>'}
-${components.length ? '<p class="no-component-changes">No modified, added, or removed components.</p>' : ""}
+${hasComponents ? '<p class="no-component-changes">No modified, added, or removed components.</p>' : ""}
 ${preamble}
 ${reportCredit}`;
 }
@@ -573,27 +579,68 @@ function reportTitle(filename) {
   return filename.trim().replace(/\.html$/i, "").trim() || "Rubric-Diff-Report";
 }
 
-function validSharedRubric(rubric) {
-  const strings = value => Array.isArray(value) && value.every(item => typeof item === "string");
-  return rubric && ["blank", "text", "json"].includes(rubric.format) &&
-    strings(rubric.preamble) && Array.isArray(rubric.components) &&
-    rubric.components.every(component => component &&
+const sharedStrings = value => Array.isArray(value) && value.every(item => typeof item === "string");
+
+function validSharedComponent(component) {
+  return component &&
       [component.number, component.name, component.heading].every(value => typeof value === "string") &&
       (component.id === undefined || typeof component.id === "string") &&
-      strings(component.content) &&
+      sharedStrings(component.content) &&
       (component.fields === undefined || (Array.isArray(component.fields) &&
         component.fields.every(field => Array.isArray(field) && field.length === 2 &&
-          (field[0] === null || fieldLabels.includes(field[0])) && strings(field[1])))));
+          (field[0] === null || fieldLabels.includes(field[0])) && sharedStrings(field[1]))));
+}
+
+function validSharedRubric(rubric) {
+  return rubric && ["blank", "text", "json"].includes(rubric.format) &&
+    sharedStrings(rubric.preamble) && Array.isArray(rubric.components) &&
+    rubric.components.every(validSharedComponent);
+}
+
+function validCompactReport(payload) {
+  const compact = payload.compact;
+  return !singleRubric(payload.before, payload.after) &&
+    payload.before.components.length === 0 && payload.after.components.length === 0 &&
+    payload.hideUnmodified && compact &&
+    Number.isSafeInteger(compact.unchanged) && compact.unchanged >= 0 &&
+    Array.isArray(compact.pairs) && compact.pairs.every((pair, i) =>
+      pair && Number.isSafeInteger(pair.index) && pair.index >= 0 &&
+      pair.index < compact.pairs.length + compact.unchanged &&
+      (i === 0 || pair.index > compact.pairs[i - 1].index) &&
+      (pair.left == null || validSharedComponent(pair.left)) &&
+      (pair.right == null || validSharedComponent(pair.right)) &&
+      (pair.left != null || pair.right != null));
 }
 
 function validSharePayload(payload) {
-  return payload?.version === 1 && typeof payload.title === "string" && Boolean(payload.title.trim()) &&
+  return [1, 2].includes(payload?.version) && typeof payload.title === "string" && Boolean(payload.title.trim()) &&
     validSharedRubric(payload.before) && validSharedRubric(payload.after) &&
     (payload.before.format !== "blank" || payload.after.format !== "blank") &&
     typeof payload.hideUnmodified === "boolean" && typeof payload.showMinimal === "boolean" &&
     Array.isArray(payload.fieldStates) && payload.fieldStates.every(field =>
       Array.isArray(field) && field.length === 2 && typeof field[0] === "string" &&
-      /^component-\d+-field-[0-3]$/.test(field[0]) && typeof field[1] === "boolean");
+      /^component-\d+-field-[0-3]$/.test(field[0]) && typeof field[1] === "boolean") &&
+    (payload.version === 1 ? payload.compact === undefined : validCompactReport(payload));
+}
+
+function compactSharePayload(payload) {
+  if (singleRubric(payload.before, payload.after)) return payload;
+  const pairs = [];
+  let unchanged = 0;
+  for (const [index, pair] of pairComponents(payload.before.components, payload.after.components).entries()) {
+    if (componentTile(pair, index).kind === "unchanged") unchanged++;
+    else pairs.push({ index, left: pair.left, right: pair.right });
+  }
+  // Keep the original pairing and tile IDs so duplicate criteria, numbering,
+  // and individual field settings don't change when opening the shared report.
+  const included = new Set(pairs.map(pair => `component-${pair.index + 1}`));
+  return {
+    ...payload, version: 2, hideUnmodified: true, showMinimal: payload.hideUnmodified && payload.showMinimal,
+    before: { ...payload.before, components: [] },
+    after: { ...payload.after, components: [] },
+    fieldStates: payload.fieldStates.filter(([id]) => included.has(id.replace(/-field-\d+$/, ""))),
+    compact: { unchanged, pairs }
+  };
 }
 
 async function encodeShare(payload) {
@@ -638,7 +685,7 @@ async function decodeShare(encoded) {
 
 function renderSharedReport(payload) {
   return renderReport(payload.before, payload.after, payload.hideUnmodified,
-    payload.showMinimal, new Map(payload.fieldStates));
+    payload.showMinimal, new Map(payload.fieldStates), payload.compact);
 }
 
 const form = document.querySelector("#comparison");
@@ -651,6 +698,7 @@ const viewButton = form.querySelector('[name="view"]');
 const shareOutput = document.querySelector("#share-output");
 const shareURL = document.querySelector("#share-url");
 const shareWarning = document.querySelector("#share-warning");
+const compactShareNote = document.querySelector("#compact-share-note");
 const openShare = document.querySelector("#open-share");
 const sharedHeading = document.querySelector("#shared-heading");
 const sharedTitle = document.querySelector("#shared-title");
@@ -685,6 +733,7 @@ function updateControls() {
   for (const button of form.querySelectorAll("button")) {
     button.disabled = !valid;
   }
+  form.querySelector('[name="compact-share"]').disabled = !valid || Boolean(singleRubric(before, after));
   status.textContent = "";
   results.hidden = true;
   clearShare();
@@ -732,21 +781,24 @@ form.addEventListener("submit", async event => {
   const fieldStates = results.hidden ? undefined : new Map(
     Array.from(results.querySelectorAll('[name="collapse-field"]'), field => [field.id, field.checked])
   );
-  if (event.submitter?.name === "share") {
+  if (["share", "compact-share"].includes(event.submitter?.name)) {
     clearShare();
     const generation = shareGeneration;
     status.textContent = "Creating shareable link…";
     try {
-      const encoded = await encodeShare({
+      const payload = {
         version: 1, title: reportTitle(downloadFilename.value || downloadFilename.placeholder),
         before, after, hideUnmodified, showMinimal, fieldStates: Array.from(fieldStates ?? [])
-      });
+      };
+      const compact = event.submitter.name === "compact-share";
+      const encoded = await encodeShare(compact ? compactSharePayload(payload) : payload);
       if (generation !== shareGeneration) return;
       const url = new URL(window.location.href);
       url.hash = sharePrefix + encoded;
       shareURL.value = url.href;
       openShare.href = url.href;
       shareWarning.hidden = url.href.length <= 8000;
+      compactShareNote.hidden = !compact;
       shareOutput.hidden = false;
       await copyShare();
     } catch {
