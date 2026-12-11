@@ -1,10 +1,11 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
+const { webcrypto } = require("node:crypto");
 const fs = require("node:fs");
 const vm = require("node:vm");
 
 // Exercise the report logic without bootstrapping the browser form.
-const context = vm.createContext({});
+const context = vm.createContext({ crypto: webcrypto });
 vm.runInContext(fs.readFileSync(`${__dirname}/app.js`, "utf8").split('const form = document.querySelector')[0], context);
 const { parseRubric, pairComponents, renderReport, standaloneReport } = context;
 const rubric = entries => entries.map(([name, body], i) => `${i + 1}.\nComponent: ${name}\n${body}`).join("\n\n");
@@ -99,7 +100,7 @@ test("labeled text uses the same sections in New Rubric and the side-by-side dif
   const diff = renderReport(text, updated);
   const fieldNames = [...preview.matchAll(/<h4>([^<]+)<\/h4>/g)].map(match => match[1]);
   assert.deepEqual(fieldNames, ["Question", "Description", "Answer options", "Error categories"]);
-  const sections = [...diff.matchAll(/scope="rowgroup">([^<]+)<\/th><\/tr>(.*?)<\/tbody>/gs)];
+  const sections = [...diff.matchAll(/scope="rowgroup">(?:<label[^>]+><input[^>]+>)?([^<]+)(?:<\/label>)?<\/th><\/tr>(.*?)<\/tbody>/gs)];
   assert.deepEqual(sections.map(match => match[1]), fieldNames);
   const [, description] = sections;
   assert.match(description[2], /<mark class="word-change">citations<\/mark>/);
@@ -170,8 +171,37 @@ test("raw and fenced JSON produce matching criteria and readable, escaped report
   assert.match(standaloneReport(report), /name="show-minimal">\s*<span class="collapse-label">Collapse to minimal changes<\/span>/);
   const withMinimal = standaloneReport(renderReport(raw, fenced, true, true));
   assert.match(withMinimal, /name="hide-unchanged" checked> Hide unchanged rubrics/);
-  assert.match(withMinimal, /name="show-minimal" checked>[\s\S]*?<span class="expand-label">Expand changes<\/span>/);
+  assert.match(withMinimal, /name="show-minimal" checked>[\s\S]*?<span class="expand-label">Expand rubric fields<\/span>/);
   assert.match(standaloneReport(renderReport(raw, fenced, false)), /name="hide-unchanged"> Hide unchanged rubrics/);
+});
+
+test("field choices are independent and carry into the downloaded report", () => {
+  const before = jsonRubric(jsonCriterion);
+  const after = jsonRubric({ ...jsonCriterion, questionDescription: "Check <facts> and citations." });
+  const report = renderReport(before, after, true, true, new Map([["component-1-field-0", false]]));
+  const downloaded = standaloneReport(report);
+  assert.match(downloaded, /id="component-1-field-0" aria-label="Hide unchanged text in Question">/);
+  assert.match(downloaded, /id="component-1-field-2" aria-label="Hide unchanged text in Answer options" checked>/);
+
+  const [, nonce, script] = downloaded.match(/<script nonce="([^"]+)">(.*?)<\/script>/s);
+  assert.ok(downloaded.includes(`script-src 'nonce-${nonce}'`));
+  const hide = { checked: true };
+  const minimal = { checked: false };
+  const fields = [{ checked: false }, { checked: true }];
+  const nodes = new Map([['[name="hide-unchanged"]', hide], ['[name="show-minimal"]', minimal]]);
+  let onChange;
+  const document = { querySelector: () => ({
+    addEventListener: (event, handler) => { onChange = handler; }
+  }) };
+  vm.runInNewContext(script, { document });
+  const reportElement = { querySelector: selector => nodes.get(selector), querySelectorAll: () => fields };
+  onChange({ currentTarget: reportElement, target: { matches: () => false } });
+  assert.deepEqual(fields.map(field => field.checked), [false, true]);
+  onChange({ currentTarget: reportElement, target: { matches: () => true } });
+  assert.deepEqual(fields.map(field => field.checked), [false, false]);
+  minimal.checked = true;
+  onChange({ currentTarget: reportElement, target: { matches: () => true } });
+  assert.deepEqual(fields.map(field => field.checked), [true, true]);
 });
 
 test("JSON matches unique IDs across title edits and keeps field changes aligned", () => {
@@ -209,7 +239,7 @@ test("added and removed criterion-level error categories appear in their own sec
     for (const [left, right, kind] of [[before, after, "removed"], [after, before, "added"]]) {
       const report = renderReport(left, right, true, true);
       assert.deepEqual(statuses(report), ["modified"]);
-      const [, section] = report.match(/Error categories<\/th><\/tr>(.*?)<\/tbody>/s);
+      const [, section] = report.match(/Error categories(?:<\/label>)?<\/th><\/tr>(.*?)<\/tbody>/s);
       assert.match(section, new RegExp(`class="${kind}"[^\\n]*Incorrect Citation Location`));
     }
     assert.doesNotMatch(renderReport(after, after, false), /Error categories|Missing \/ Fabricated Evidence/);

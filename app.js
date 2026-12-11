@@ -360,7 +360,7 @@ function renderRows(changes) {
 }
 
 function renderTile(id, title, left, right, originalHeading, updatedHeading,
-  headingChanged = originalHeading !== updatedHeading, fields) {
+  headingChanged = originalHeading !== updatedHeading, fields, collapseFields = false, fieldStates) {
   const sections = (fields ?? [[null, left, right]]).map(([label, before, after]) => {
     const { changes, coarse } = compare(trimTrailingBlanks(before ?? []), trimTrailingBlanks(after ?? []), true);
     return { label, changes, coarse, changed: changes.some(([kind]) => kind !== "same") };
@@ -374,9 +374,15 @@ function renderTile(id, title, left, right, originalHeading, updatedHeading,
   };
   const rows = sections.map(({ label, changes, changed }) => {
     if (label === "Error categories" && !changed) return "";
-    const heading = label ? `<tr class="field-heading"><th colspan="2" scope="rowgroup">${label}</th></tr>` : "";
+    let headingText = label;
+    if (label && changes.some(([kind]) => kind === "same")) {
+      const fieldId = `${id}-field-${fieldLabels.indexOf(label)}`;
+      const collapsed = fieldStates?.get(fieldId) ?? collapseFields;
+      headingText = `<label class="field-option"><input type="checkbox" name="collapse-field" id="${fieldId}" aria-label="Hide unchanged text in ${label}"${collapsed ? " checked" : ""}>${label}</label>`;
+    }
+    const heading = label ? `<tr class="field-heading"><th colspan="2" scope="rowgroup">${headingText}</th></tr>` : "";
     const body = renderRows(changes);
-    return heading || body ? `<tbody>${heading}${body}</tbody>` : "";
+    return heading || body ? `<tbody${label ? "" : ' class="unlabeled-field"'}>${heading}${body}</tbody>` : "";
   }).join("");
   const html = `<section class="tile" data-status="${kind}" aria-labelledby="${id}">
 <header class="tile-heading"><h3 id="${id}">${renderRubricText(title)}</h3><span class="badge ${kind}">${kind}</span></header>
@@ -429,7 +435,7 @@ ${cards || (rubric.format === "json" ? "<p>This rubric has no criteria.</p>" : "
 ${reportCredit}`;
 }
 
-function renderReport(before, after, hideUnmodified = true, showMinimal = false) {
+function renderReport(before, after, hideUnmodified = true, showMinimal = false, fieldStates) {
   const original = typeof before === "string" ? parseRubric(before) : before;
   const updated = typeof after === "string" ? parseRubric(after) : after;
   if (original.error || updated.error) {
@@ -446,7 +452,7 @@ ${updated.error ? `<p>Updated rubric. ${escapeHTML(updated.error)}</p>` : ""}`;
     const component = right ?? left;
     const { kind, html } = renderTile(`component-${index + 1}`, componentTitle(component),
       left?.content, right?.content, left?.heading, right?.heading, left?.name !== right?.name,
-      pairFields(left, right));
+      pairFields(left, right), hideUnmodified && showMinimal, fieldStates);
     totals[kind]++;
     return html;
   }).join("");
@@ -462,7 +468,7 @@ ${components.length ? `<ul class="report-summary" aria-label="Component totals">
 <label class="report-option"><input type="checkbox" name="hide-unchanged"${hideUnmodified ? " checked" : ""}> Hide unchanged rubrics</label>
 <label class="report-option minimal-option"><input type="checkbox" name="show-minimal"${showMinimal ? " checked" : ""}>
 <span class="collapse-label">Collapse to minimal changes</span>
-<span class="expand-label">Expand changes</span></label>
+<span class="expand-label">Expand rubric fields</span></label>
 </div></div>` : ""}
 ${components.length ? tiles : original.format === "json" || updated.format === "json"
     ? "<p>No criteria to compare.</p>"
@@ -481,15 +487,16 @@ const reportStyles = `
 .rubric-report .report-option{display:flex;align-items:center;gap:8px;width:fit-content;margin:0;padding:0;border:0;font-size:.88rem;font-weight:650;cursor:pointer}
 .rubric-report .report-option input{accent-color:#076348}
 .rubric-report .minimal-option{position:relative;display:grid;padding:5px 10px;border:1px solid #9bada4;border-radius:8px;background:#fff;color:#076348;text-align:center}
-.rubric-report .minimal-option input{position:absolute;width:1px;height:1px;clip-path:inset(50%)}
+.rubric-report :is(.minimal-option,.field-option) input{position:absolute;width:1px;height:1px;clip-path:inset(50%)}
 .rubric-report .minimal-option span{grid-area:1/1}
 .rubric-report .minimal-option:hover{background:#eef3ef}
-.rubric-report .minimal-option:has(input:focus-visible){outline:2px solid #076348;outline-offset:2px}
+.rubric-report :is(.minimal-option,.field-option):has(input:focus-visible){outline:2px solid #076348;outline-offset:2px}
 .rubric-report:not(:has([name="hide-unchanged"]:checked)) .minimal-option,
 .rubric-report .minimal-option:has(input:checked) .collapse-label,
 .rubric-report .minimal-option:has(input:not(:checked)) .expand-label{visibility:hidden}
 .rubric-report:has([name="hide-unchanged"]:checked) .tile[data-status="unchanged"]:not([aria-labelledby="outside-components"]),
-.rubric-report:has([name="hide-unchanged"]:checked):has([name="show-minimal"]:checked) tr:has(> td.same),
+.rubric-report:has([name="hide-unchanged"]:checked):has([name="show-minimal"]:checked) .unlabeled-field tr:has(> td.same),
+.rubric-report tbody:has(> .field-heading [name="collapse-field"]:checked) tr:has(> td.same),
 .rubric-report .no-component-changes{display:none}
 .rubric-report:has([name="hide-unchanged"]:checked):not(:has(.tile[data-status]:not([data-status="unchanged"]):not([aria-labelledby="outside-components"]))) .no-component-changes{display:block}
 .rubric-report h2{margin:0;font-size:1.65rem}
@@ -514,6 +521,9 @@ const reportStyles = `
 .rubric-report th,.rubric-report td{padding:8px 12px;text-align:left;vertical-align:top;overflow-wrap:anywhere}
 .rubric-report th{width:50%;background:#f4f7f5;font-size:.85rem;border-top:1px solid #cddbd4}
 .rubric-report .field-heading th{padding:10px 16px;background:#eef3ef;border-top:1px solid #cddbd4}
+.rubric-report .field-option{position:relative;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0;border:0;cursor:pointer}
+.rubric-report .field-option::after{content:"";width:7px;height:7px;margin-inline-end:4px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(225deg)}
+.rubric-report .field-option:has(input:checked)::after{transform:rotate(45deg)}
 .rubric-report th small{display:block;color:#526460;font-size:.82rem;font-weight:400}
 .rubric-report td{border-top:1px solid #e0e8e3;font-size:.9rem}
 .rubric-report :is(th,td) + :is(th,td){border-left:1px solid #cddbd4}
@@ -531,16 +541,27 @@ const reportStyles = `
 .rubric-report .rubric-field li + li{margin-top:6px}
 `;
 
+function syncRubricFields(event) {
+  if (!event.target.matches('[name="hide-unchanged"], [name="show-minimal"]')) return;
+  const report = event.currentTarget;
+  const collapse = report.querySelector('[name="hide-unchanged"]').checked &&
+    report.querySelector('[name="show-minimal"]').checked;
+  for (const field of report.querySelectorAll('[name="collapse-field"]')) field.checked = collapse;
+}
+
 function standaloneReport(content) {
+  const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'">
 <title>Rubric Diff Report</title><style>
 *{box-sizing:border-box}body{margin:0;background:#f6f8f5}
 main{max-width:1100px;margin:auto;padding:24px 12px}
 ${reportStyles}
-</style></head><body><main class="rubric-report">${content}</main></body></html>`;
+</style></head><body><main class="rubric-report">${content}</main>
+<script nonce="${nonce}">document.querySelector(".rubric-report").addEventListener("change", ${syncRubricFields.toString()});</script>
+</body></html>`;
 }
 
 const form = document.querySelector("#comparison");
@@ -585,6 +606,7 @@ function updateControls() {
 
 original.addEventListener("input", updateControls);
 updated.addEventListener("input", updateControls);
+results.addEventListener("change", syncRubricFields);
 form.addEventListener("submit", event => {
   event.preventDefault();
   const [before, after] = readInputs();
@@ -595,7 +617,10 @@ form.addEventListener("submit", event => {
   if (before.format === "blank" && after.format === "blank") return;
   const hideUnmodified = results.querySelector('[name="hide-unchanged"]')?.checked;
   const showMinimal = results.querySelector('[name="show-minimal"]')?.checked;
-  const content = renderReport(before, after, hideUnmodified, showMinimal);
+  const fieldStates = results.hidden ? undefined : new Map(
+    Array.from(results.querySelectorAll('[name="collapse-field"]'), field => [field.id, field.checked])
+  );
+  const content = renderReport(before, after, hideUnmodified, showMinimal, fieldStates);
   if (event.submitter?.name !== "download") {
     results.innerHTML = content;
     results.hidden = false;
