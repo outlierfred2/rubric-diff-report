@@ -31,6 +31,11 @@ function compare(before, after, prioritizeText = false) {
     const fuzzy = prioritizeText && height * width <= 250_000;
     const originals = fuzzy ? before.slice(start, endBefore).map(lineFingerprint) : [];
     const updates = fuzzy ? after.slice(start, endAfter).map(lineFingerprint) : [];
+    // A rewrite can consolidate several adjacent bullets into one, or split
+    // a paragraph into bullets. Cache small groups for one-to-many alignment.
+    const grouped = fuzzy && height * width <= 40_000;
+    const originalGroups = grouped ? lineGroups(before.slice(start, endBefore), originals) : [];
+    const updatedGroups = grouped ? lineGroups(after.slice(start, endAfter), updates) : [];
     const weight = (i, j) => {
       const original = before[start + i];
       const updated = after[start + j];
@@ -40,24 +45,53 @@ function compare(before, after, prioritizeText = false) {
       return similarity >= 0.45 ? Math.round(similarity * 100) * fuzzyWeight : 0;
     };
     const matches = new Float64Array((height + 1) * stride);
+    // 0 = remove, 1 = add, 2 = pair, 3/4 = merge 2/3 lines, 5/6 = split 2/3 lines.
+    const choices = new Uint8Array((height + 1) * stride);
     for (let i = height - 1; i >= 0; i--) {
       for (let j = width - 1; j >= 0; j--) {
         const cell = i * stride + j;
-        const skipScore = Math.max(matches[cell + 1], matches[cell + stride]);
+        const remove = matches[cell + stride];
+        const add = matches[cell + 1];
+        let best = Math.max(remove, add);
+        let choice = remove >= add ? 0 : 1;
         const score = weight(i, j);
-        matches[cell] = score ? Math.max(skipScore, score + matches[cell + stride + 1]) : skipScore;
+        if (score && score + matches[cell + stride + 1] >= best) {
+          best = score + matches[cell + stride + 1];
+          choice = 2;
+        }
+        if (grouped) {
+          for (const group of originalGroups[i]) {
+            const similarity = groupedLineSimilarity(group, updates[j]);
+            const total = Math.round(similarity * 100) * fuzzyWeight + matches[cell + group.size * stride + 1];
+            if (similarity && total > best) { best = total; choice = 2 + group.size - 1; }
+          }
+          for (const group of updatedGroups[j]) {
+            const similarity = groupedLineSimilarity(group, originals[i]);
+            const total = Math.round(similarity * 100) * fuzzyWeight + matches[cell + stride + group.size];
+            if (similarity && total > best) { best = total; choice = 5 + group.size - 2; }
+          }
+        }
+        matches[cell] = best;
+        choices[cell] = choice;
       }
     }
     while (left < endBefore && right < endAfter) {
       const i = left - start;
       const cell = i * stride + right - start;
-      const score = weight(i, right - start);
-      if (score && score + matches[cell + stride + 1] === matches[cell]) {
+      const choice = choices[cell];
+      if (choice === 2) {
         if (before[left] === after[right]) changes.push(["same", before[left]]);
         else changes.push(["modified", before[left], after[right]]);
         left++;
         right++;
-      } else if (matches[cell + stride] >= matches[cell + 1]) {
+      } else if (choice >= 3) {
+        const leftSize = choice < 5 ? choice - 1 : 1;
+        const rightSize = choice >= 5 ? choice - 3 : 1;
+        changes.push(["modified", before.slice(left, left + leftSize).join("\n"),
+          after.slice(right, right + rightSize).join("\n")]);
+        left += leftSize;
+        right += rightSize;
+      } else if (choice === 0) {
         changes.push(["removed", before[left++]]);
       } else {
         changes.push(["added", after[right++]]);
@@ -275,9 +309,20 @@ function contentFingerprint(component) {
 }
 
 function overlapScore(left, right) {
+  return 2 * commonTokens(left, right) / (left.size + right.size || 1);
+}
+
+function commonTokens(left, right) {
   let common = 0;
   for (const [token, count] of left.counts) common += Math.min(count, right.counts.get(token) ?? 0);
-  return 2 * common / (left.size + right.size || 1);
+  return common;
+}
+
+function rubricHeading(line) {
+  const heading = line.trim().replace(/^[#*\s]+|[*\s]+$/g, "").toLowerCase();
+  if (/^(?:major issues|disallowed\s*\(fail\)|fail):?$/.test(heading)) return "major";
+  if (/^(?:minor issues|non[- ]fail):?$/.test(heading)) return "minor";
+  if (/^(?:non[- ]issues|allowed):?$/.test(heading)) return "allowed";
 }
 
 function lineFingerprint(line) {
@@ -288,19 +333,52 @@ function lineFingerprint(line) {
   return {
     words: tokenCounts(words),
     phrases: tokenCounts(words.slice(1).map((word, index) => `${words[index]} ${word}`)),
-    exact: words.join(" ")
+    exact: words.join(" "),
+    heading: rubricHeading(content),
+    groupable: words.length >= 2 && !line.includes("\n") && !/^\s*\[(?:Fail|Non-Fail|No Issues)\b/i.test(line)
+      && !content.trim().endsWith(":") && !rubricHeading(content)
   };
 }
 
 function lineSimilarity(left, right) {
   if (!left.words.size || !right.words.size) return 0;
   if (left.exact === right.exact) return 1;
+  if (left.heading || right.heading) return left.heading && left.heading === right.heading ? 0.9 : 0;
   const words = overlapScore(left.words, right.words);
   // Very short edits may have no surviving two-word phrase at all.
   if (Math.max(left.words.size, right.words.size) <= 3) return words;
   // Shared words recognize light rewrites; adjacent word pairs reward lines
   // that actually say similar things rather than merely share a vocabulary.
   return 0.7 * words + 0.3 * overlapScore(left.phrases, right.phrases);
+}
+
+function lineGroups(lines, fingerprints) {
+  return fingerprints.map((first, index) => {
+    const groups = [];
+    if (!first.groupable) return groups;
+    for (let size = 2; size <= 3 && index + size <= lines.length; size++) {
+      const members = fingerprints.slice(index, index + size);
+      if (!members.at(-1).groupable) break;
+      const uniquePhrases = members.map((member, at) => [...member.phrases.counts.keys()]
+        .filter(phrase => !members.some((other, k) => k !== at && other.phrases.counts.has(phrase))));
+      groups.push({ size, fingerprint: lineFingerprint(lines.slice(index, index + size).join(" ")), uniquePhrases });
+    }
+    return groups;
+  });
+}
+
+function groupedLineSimilarity(group, single) {
+  if (!single.groupable) return 0;
+  // Every grouped line must contribute a distinct matching phrase. This
+  // prevents a strong match from pulling unrelated neighboring bullets in.
+  if (!group.uniquePhrases.every(phrases => phrases.some(phrase => single.phrases.counts.has(phrase)))) return 0;
+  const combined = group.fingerprint;
+  const coverage = commonTokens(combined.words, single.words) / Math.min(combined.words.size, single.words.size);
+  if (coverage < 0.65) return 0;
+  const phraseCoverage = commonTokens(combined.phrases, single.phrases) / Math.min(combined.phrases.size, single.phrases.size);
+  if (phraseCoverage < 0.35) return 0;
+  // Reward preserved content even when lengthy examples have been removed.
+  return 0.5 * lineSimilarity(combined, single) + 0.5 * coverage;
 }
 
 function contentSimilarity(left, right) {
@@ -464,7 +542,12 @@ function renderRows(changes) {
 function renderTile(id, title, left, right, originalHeading, updatedHeading,
   headingChanged = originalHeading !== updatedHeading, fields, collapseFields = false, fieldStates) {
   const sections = (fields ?? [[null, left, right]]).map(([label, before, after]) => {
-    const { changes, coarse } = compare(trimTrailingBlanks(before ?? []), trimTrailingBlanks(after ?? []), true);
+    const original = trimTrailingBlanks(before ?? []);
+    const updated = trimTrailingBlanks(after ?? []);
+    // A single question on either side is the same field, even if rewritten.
+    const { changes, coarse } = label === "Question" && original.length === 1 && updated.length === 1 && original[0] !== updated[0]
+      ? { changes: [["modified", original[0], updated[0]]], coarse: false }
+      : compare(original, updated, true);
     return { label, changes, coarse, changed: changes.some(([kind]) => kind !== "same") };
   });
   const kind = !left ? "added" : !right ? "removed"

@@ -65,6 +65,64 @@ test("markdown and punctuation edits align without marking the original text unc
   ]);
 });
 
+test("consolidated rubric bullets align as a group despite omitted examples", () => {
+  const step = '- Step-by-step command lists ("First search mail, then check tickets..."). Note: referring to seeded instructions in a message naturally is allowed.';
+  const ids = '- Unnecessary opaque IDs, generated filenames, or internal ticket IDs a human wouldn\'t type (e.g., "report_23mf2.docx" when discovery is expected).';
+  const constraints = '- Arbitrary format constraints ("Respond in exactly 3 sentences using passive voice"), exact timestamps ("the email at 3:47 PM"), or unrealistic actions ("intentionally send a wrong email").';
+  const riddles = '- Riddles or trap hints ("the real issue isn\'t on anyone\'s list"), OR announcing injected errors / async waits ("search is down, work around it"). Naming the real symptom is fine.';
+  const mergedStep = '- Step-by-step search or tool commands; unnecessary opaque IDs, generated filenames, or internal ticket IDs a person would not type when discovery is expected.';
+  const mergedConstraints = '- Arbitrary format constraints, exact timestamps, unrealistic actions, riddles, trap hints, or disclosures of injected errors or async waits.';
+  const newBullet = '- Naming evaluation internals.';
+  const minor = 'Non-Fail: minor spelling/grammar/punctuation errors or slightly formal phrasing.';
+  const updatedMinor = '- Minor spelling, grammar, punctuation, or slightly formal phrasing.';
+  const before = ['Disallowed (Fail):', step, ids, constraints, riddles, '', minor];
+  const after = ['Major Issues:', mergedStep, mergedConstraints, newBullet, '', 'Minor Issues:', updatedMinor];
+  const expected = [
+    ['modified', before[0], after[0]],
+    ['modified', [step, ids].join('\n'), mergedStep],
+    ['modified', [constraints, riddles].join('\n'), mergedConstraints],
+    ['added', newBullet], ['same', ''], ['added', 'Minor Issues:'], ['modified', minor, updatedMinor]
+  ];
+  assert.deepEqual(lineChanges(before, after), expected);
+  assert.deepEqual(lineChanges(after, before), expected.map(([kind, old, updated]) =>
+    kind === 'modified' ? [kind, updated, old] : [kind === 'added' ? 'removed' : kind, old]));
+  const html = context.renderRows(context.compare(before, after, true).changes);
+  const rows = html.match(/<tr>.*?<\/tr>/gs);
+  assert.equal(rows.length, expected.length);
+  const plain = rows[1].replace(/<[^>]+>/g, '');
+  assert.ok(plain.includes('\n- Unnecessary opaque IDs'));
+  assert.ok(plain.includes('discovery is expected.'));
+  assert.match(rows[1], /class="removed".*class="added"/s);
+});
+
+test("split paragraphs align with three new bullets without pulling in an unrelated fourth", () => {
+  const original = 'Verify source authenticity, check numerical calculations, and document missing evidence.';
+  const updated = ['- Verify source authenticity.', '- Check numerical calculations.', '- Document missing evidence.', '- Use concise formatting.'];
+  assert.deepEqual(lineChanges([original], updated), [
+    ['modified', original, updated.slice(0, 3).join('\n')], ['added', updated[3]]
+  ]);
+});
+
+test("grouping cannot consume exact anchors or neighboring unrelated lines", () => {
+  const a = 'Check numerical calculations.';
+  const unrelated = 'Check visual formatting.';
+  const anchor = 'Verify source authenticity.';
+  const edited = 'Check numerical calculations and verify source authenticity.';
+  assert.deepEqual(lineChanges([a, anchor], [edited, anchor]), [
+    ['modified', a, edited], ['same', anchor]
+  ]);
+  assert.deepEqual(lineChanges([a, unrelated], [edited]), [
+    ['modified', a, edited], ['removed', unrelated]
+  ]);
+});
+
+test("rewritten single questions stay side by side because the field identifies them", () => {
+  const before = rubric([["Naturalness", "Question: Rate the Prompt's Naturalness"]]);
+  const after = rubric([["Naturalness", "Question: Does the prompt read like a natural workplace request?"]]);
+  const report = renderReport(before, after);
+  assert.match(report, /<tr><td class="removed">.*?<\/td><td class="added">.*?<\/td><\/tr>/s);
+});
+
 test("insertion preserves unchanged components and displays both numbers", () => {
   const before = rubric(base);
   const after = rubric([base[0], ["Coverage", "All topics"], ...base.slice(1)]);
