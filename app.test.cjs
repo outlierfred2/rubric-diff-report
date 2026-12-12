@@ -12,6 +12,58 @@ const rubric = entries => entries.map(([name, body], i) => `${i + 1}.\nComponent
 const pairs = (before, after) => pairComponents(parseRubric(before).components, parseRubric(after).components);
 const statuses = html => [...html.matchAll(/<section class="tile" data-status="([^"]+)"/g)].map(match => match[1]);
 const base = [["Accuracy", "Correct facts"], ["Clarity", "Clear wording"], ["Style", "Readable prose"]];
+const lineChanges = (before, after) => JSON.parse(JSON.stringify(context.compare(before, after, true).changes));
+
+test("edited lines align by content instead of shifting after an insertion", () => {
+  const a = "- The prompt includes all required deliverables.";
+  const b = "- The prompt clearly describes output constraints.";
+  const a2 = "- The prompt includes all explicit deliverables.";
+  const b2 = "- The prompt clearly defines output constraints.";
+  const inserted = "- The instructions contain no private information.";
+  assert.deepEqual(lineChanges([a, b], [inserted, a2, b2]), [
+    ["added", inserted], ["modified", a, a2], ["modified", b, b2]
+  ]);
+  const report = renderReport(rubric([["Accuracy", [a, b].join("\n")]]),
+    rubric([["Accuracy", [inserted, a2, b2].join("\n")]]));
+  assert.match(report, /<td class="gap"><\/td><td class="added">[^]*?The instructions contain no private information\./);
+  assert.match(report, /<mark class="word-change">required<\/mark> deliverables\.[^]*?<mark class="word-change">explicit<\/mark> deliverables\./);
+});
+
+test("edited paragraphs remain aligned across added blank lines and deletions", () => {
+  const a = "Check that all claims have supporting evidence.";
+  const a2 = "Check that factual claims have supporting evidence.";
+  const b = "Flag missing source attribution for quoted material.";
+  const b2 = "Flag incorrect source attribution for quoted material.";
+  const deleted = "Look for broken hyperlinks.";
+  assert.deepEqual(lineChanges([a, "", deleted, b], ["", a2, "", b2]), [
+    ["added", ""], ["modified", a, a2], ["same", ""], ["removed", deleted], ["modified", b, b2]
+  ]);
+});
+
+test("exact lines take priority over tempting similar lines", () => {
+  const exact = "- Check the required evidence against the original source.";
+  const edited = "- Check the required evidence against the cited source.";
+  assert.deepEqual(lineChanges([exact], [edited, exact]), [["added", edited], ["same", exact]]);
+});
+
+test("unrelated lines are not paired just because they occupy the same position", () => {
+  assert.deepEqual(lineChanges(["Verify source authenticity."], ["Avoid repetitive formatting."]), [
+    ["removed", "Verify source authenticity."], ["added", "Avoid repetitive formatting."]
+  ]);
+});
+
+test("answer option metadata cannot cause unrelated wording to align", () => {
+  const meta = "\nScore: 2  ·  Justification required: Yes  ·  Error category: None";
+  const a = "Missing evidence" + meta;
+  const b = "Incorrect formatting" + meta;
+  assert.deepEqual(lineChanges([a], [b]), [["removed", a], ["added", b]]);
+});
+
+test("markdown and punctuation edits align without marking the original text unchanged", () => {
+  assert.deepEqual(lineChanges(["**Major issues:**"], ["Major issues"]), [
+    ["modified", "**Major issues:**", "Major issues"]
+  ]);
+});
 
 test("insertion preserves unchanged components and displays both numbers", () => {
   const before = rubric(base);

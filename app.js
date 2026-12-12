@@ -23,27 +23,39 @@ function compare(before, after, prioritizeText = false) {
   let left = start;
   let right = start;
   if (height && width && !coarse) {
-    // A text match outweighs every possible blank match in this section.
-    const textWeight = Math.min(height, width) + 1;
-    const weights = prioritizeText
-      ? before.slice(start, endBefore).map(line => line.trim() ? textWeight : 1)
-      : [];
-    const matches = new Uint32Array((height + 1) * stride);
+    // Exact text anchors outrank all approximate matches; approximate matches
+    // in turn outrank blank lines. Keep word-level diffs strictly exact.
+    const span = Math.min(height, width);
+    const fuzzyWeight = span + 1;
+    const textWeight = (span * 100 + 1) * fuzzyWeight;
+    const fuzzy = prioritizeText && height * width <= 250_000;
+    const originals = fuzzy ? before.slice(start, endBefore).map(lineFingerprint) : [];
+    const updates = fuzzy ? after.slice(start, endAfter).map(lineFingerprint) : [];
+    const weight = (i, j) => {
+      const original = before[start + i];
+      const updated = after[start + j];
+      if (original === updated) return prioritizeText && original.trim() ? textWeight : 1;
+      if (!fuzzy) return 0;
+      const similarity = lineSimilarity(originals[i], updates[j]);
+      return similarity >= 0.45 ? Math.round(similarity * 100) * fuzzyWeight : 0;
+    };
+    const matches = new Float64Array((height + 1) * stride);
     for (let i = height - 1; i >= 0; i--) {
       for (let j = width - 1; j >= 0; j--) {
         const cell = i * stride + j;
         const skipScore = Math.max(matches[cell + 1], matches[cell + stride]);
-        matches[cell] = before[start + i] === after[start + j]
-          ? Math.max(skipScore, (weights[i] ?? 1) + matches[cell + stride + 1])
-          : skipScore;
+        const score = weight(i, j);
+        matches[cell] = score ? Math.max(skipScore, score + matches[cell + stride + 1]) : skipScore;
       }
     }
     while (left < endBefore && right < endAfter) {
       const i = left - start;
       const cell = i * stride + right - start;
-      const matchScore = (weights[i] ?? 1) + matches[cell + stride + 1];
-      if (before[left] === after[right] && matchScore === matches[cell]) {
-        changes.push(["same", before[left++]]);
+      const score = weight(i, right - start);
+      if (score && score + matches[cell + stride + 1] === matches[cell]) {
+        if (before[left] === after[right]) changes.push(["same", before[left]]);
+        else changes.push(["modified", before[left], after[right]]);
+        left++;
         right++;
       } else if (matches[cell + stride] >= matches[cell + 1]) {
         changes.push(["removed", before[left++]]);
@@ -268,6 +280,29 @@ function overlapScore(left, right) {
   return 2 * common / (left.size + right.size || 1);
 }
 
+function lineFingerprint(line) {
+  // JSON answer options include a second line of generated scoring metadata.
+  // Match their actual wording, not the boilerplate that many options share.
+  const content = line.replace(/\n(?:Score|Justification required|Error category):[^\n]*$/, "");
+  const words = content.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}\p{M}]+/gu) ?? [];
+  return {
+    words: tokenCounts(words),
+    phrases: tokenCounts(words.slice(1).map((word, index) => `${words[index]} ${word}`)),
+    exact: words.join(" ")
+  };
+}
+
+function lineSimilarity(left, right) {
+  if (!left.words.size || !right.words.size) return 0;
+  if (left.exact === right.exact) return 1;
+  const words = overlapScore(left.words, right.words);
+  // Very short edits may have no surviving two-word phrase at all.
+  if (Math.max(left.words.size, right.words.size) <= 3) return words;
+  // Shared words recognize light rewrites; adjacent word pairs reward lines
+  // that actually say similar things rather than merely share a vocabulary.
+  return 0.7 * words + 0.3 * overlapScore(left.phrases, right.phrases);
+}
+
 function contentSimilarity(left, right) {
   const length = Math.min(left.words.size, right.words.size);
   if (length >= 3 && left.exact === right.exact) return 1;
@@ -405,31 +440,24 @@ function highlightWords(before, after) {
 
 function renderRows(changes) {
   const rows = [];
-  let removed = [];
-  let added = [];
   const cell = (value, kind, highlighted = renderRubricText(value ?? "")) => {
     if (value === undefined) return '<td class="gap"></td>';
     const label = { added: "+ Added", removed: "− Removed" }[kind];
     const marker = label ? `<span class="marker" aria-label="${label}">${label[0]}</span>` : "";
     return `<td class="${kind}">${marker}<span class="line">${highlighted}</span></td>`;
   };
-  const flush = () => {
-    for (let index = 0; index < Math.max(removed.length, added.length); index++) {
-      const [original, updated] = highlightWords(removed[index], added[index]);
-      rows.push(`<tr>${cell(removed[index], "removed", original)}${cell(added[index], "added", updated)}</tr>`);
-    }
-    removed = [];
-    added = [];
-  };
-  for (const [kind, value] of changes) {
+  for (const [kind, value, replacement] of changes) {
     if (kind === "same") {
-      flush();
       rows.push(`<tr>${cell(value, "same")}${cell(value, "same")}</tr>`);
+    } else if (kind === "modified") {
+      const [original, updated] = highlightWords(value, replacement);
+      rows.push(`<tr>${cell(value, "removed", original)}${cell(replacement, "added", updated)}</tr>`);
     } else {
-      (kind === "removed" ? removed : added).push(value);
+      const before = kind === "removed" ? value : undefined;
+      const after = kind === "added" ? value : undefined;
+      rows.push(`<tr>${cell(before, "removed")}${cell(after, "added")}</tr>`);
     }
   }
-  flush();
   return rows.join("");
 }
 
