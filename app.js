@@ -577,8 +577,8 @@ const reportStyles = `
 .rubric-report .report-summary{display:flex;flex-wrap:wrap;gap:6px;margin:0;padding:0;list-style:none}
 .rubric-report .badge{padding:4px 9px;border-radius:6px;font-size:.8rem;font-weight:650;text-transform:capitalize}
 .rubric-report .badge strong{margin-inline-end:2px;font-variant-numeric:tabular-nums}
-.rubric-report .added{background:#dcf5e6;color:#145235}
-.rubric-report .removed{background:#fce5e5;color:#842b31}
+.rubric-report .added{background:#F3FAF4;color:#145235}
+.rubric-report .removed{background:#FFF7F6;color:#842b31}
 .rubric-report .word-change{color:inherit;border-radius:2px}
 .rubric-report .removed .word-change{background:#f5c3c7}
 .rubric-report .added .word-change{background:#b2e7c6}
