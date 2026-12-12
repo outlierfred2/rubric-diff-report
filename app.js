@@ -238,6 +238,75 @@ function groupComponents(components, key) {
   return groups;
 }
 
+function matchingWords(component) {
+  // Shared scoring options and error categories are not evidence of identity.
+  const content = component.fields
+    ? component.fields.filter(([label]) => label === "Question" || label === "Description" || label === null)
+      .flatMap(([, values]) => values)
+    : component.content;
+  return content.join(" ").normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}\p{M}]+/gu) ?? [];
+}
+
+function tokenCounts(tokens) {
+  const counts = new Map();
+  for (const token of tokens) counts.set(token, (counts.get(token) ?? 0) + 1);
+  return { counts, size: tokens.length };
+}
+
+function contentFingerprint(component) {
+  const words = matchingWords(component);
+  return {
+    words: tokenCounts(words),
+    phrases: tokenCounts(words.slice(1).map((word, index) => `${words[index]} ${word}`)),
+    exact: words.join(" ")
+  };
+}
+
+function overlapScore(left, right) {
+  let common = 0;
+  for (const [token, count] of left.counts) common += Math.min(count, right.counts.get(token) ?? 0);
+  return 2 * common / (left.size + right.size || 1);
+}
+
+function contentSimilarity(left, right) {
+  const length = Math.min(left.words.size, right.words.size);
+  if (length >= 3 && left.exact === right.exact) return 1;
+  if (length < 6) return 0;
+  return 0.6 * overlapScore(left.words, right.words) + 0.4 * overlapScore(left.phrases, right.phrases);
+}
+
+function pairRenamedComponents(originals, updates, match) {
+  if (!originals.length || !updates.length) return;
+  const leftFingerprints = originals.map(contentFingerprint);
+  const rightFingerprints = updates.map(contentFingerprint);
+  const leftBest = originals.map(() => ({ score: 0, runnerUp: 0 }));
+  const rightBest = updates.map(() => ({ score: 0, runnerUp: 0 }));
+  const consider = (best, index, score) => {
+    if (score > best.score) {
+      best.runnerUp = best.score;
+      best.score = score;
+      best.index = index;
+    } else if (score > best.runnerUp) {
+      best.runnerUp = score;
+    }
+  };
+  for (let i = 0; i < originals.length; i++) {
+    for (let j = 0; j < updates.length; j++) {
+      const score = contentSimilarity(leftFingerprints[i], rightFingerprints[j]);
+      consider(leftBest[i], j, score);
+      consider(rightBest[j], i, score);
+    }
+  }
+  // Require a mutual, unambiguous best match. Never guess based on position.
+  const confident = best => best.score >= 0.8 && best.score - best.runnerUp >= 0.1;
+  for (let i = 0; i < originals.length; i++) {
+    const best = leftBest[i];
+    if (!confident(best)) continue;
+    const reverse = rightBest[best.index];
+    if (reverse.index === i && confident(reverse)) match(originals[i], updates[best.index]);
+  }
+}
+
 function pairComponents(before, after) {
   const byOriginal = new Map();
   const pairs = after.map(right => ({ right, removedBefore: [] }));
@@ -289,6 +358,11 @@ function pairComponents(before, after) {
       }
     }
   }
+
+  // A renamed criterion may also have a regenerated ID (or no ID in text).
+  // Exact ID/title matches above take priority over content similarity.
+  pairRenamedComponents(before.filter(left => !byOriginal.has(left)),
+    after.filter(right => !byUpdated.get(right).left), match);
 
   // Keep removed tiles near their original neighbors while using the updated order.
   const trailing = [];

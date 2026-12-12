@@ -218,6 +218,41 @@ test("JSON matches unique IDs across title edits and keeps field changes aligned
   assert.doesNotMatch(report, /Error categories/);
 });
 
+test("renamed criteria with regenerated IDs match by question and description", () => {
+  const before = jsonRubric(jsonCriterion);
+  const after = jsonRubric({ ...jsonCriterion, id: "new-id", title: "Factual verification" });
+  const report = renderReport(before, after);
+  assert.deepEqual(statuses(report), ["modified"]);
+  assert.match(report, /Original<small>1\. Accuracy<\/small>/);
+  assert.match(report, /Updated<small>1\. Factual verification<\/small>/);
+});
+
+test("renamed and lightly edited criteria match even after reordering", () => {
+  const original = { ...jsonCriterion, questionDescription: "Verify every factual claim against the supplied documents and check that quoted evidence supports the conclusion." };
+  const other = { ...jsonCriterion, id: "style", title: "Style", questionText: "Is the prose readable?", questionDescription: "Use appropriate tone and concise language." };
+  const revised = { ...original, id: "new-id", title: "Evidence verification", questionDescription: original.questionDescription.replace("supplied documents", "provided documents") };
+  const matched = pairs(jsonRubric(original, other), jsonRubric(other, revised));
+  assert.equal(matched.length, 2);
+  assert.equal(matched[1].left.id, original.id);
+  assert.deepEqual(statuses(renderReport(jsonRubric(original, other), jsonRubric(other, revised))), ["unchanged", "modified"]);
+});
+
+test("renamed text criteria match by distinctive body text without IDs", () => {
+  const body = "Each factual assertion must be supported by the source documents.";
+  assert.deepEqual(statuses(renderReport(rubric([["Evidence", body]]), rubric([["Source verification", body]]))), ["modified"]);
+});
+
+test("ambiguous renamed criteria remain separate rather than selecting an arbitrary match", () => {
+  const before = jsonRubric(jsonCriterion, { ...jsonCriterion, id: "other-id", title: "Similar criterion" });
+  const after = jsonRubric({ ...jsonCriterion, id: "new-id", title: "Renamed" });
+  assert.deepEqual(statuses(renderReport(before, after)).sort(), ["added", "removed", "removed"]);
+});
+
+test("shared answer options and error categories alone do not pair unrelated criteria", () => {
+  const after = { ...jsonCriterion, id: "new-id", title: "Formatting", questionText: "Does the document follow the layout?", questionDescription: "Inspect fonts, margins and page breaks." };
+  assert.deepEqual(statuses(renderReport(jsonRubric(jsonCriterion), jsonRubric(after))).sort(), ["added", "removed"]);
+});
+
 test("duplicate JSON IDs fall back to names and text remains compatible", () => {
   const second = { ...jsonCriterion, title: "Style" };
   const before = jsonRubric(jsonCriterion, second);
